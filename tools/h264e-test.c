@@ -2,10 +2,10 @@
 /*
  * h264e-test: drive the luch-hantro-enc H.264 encoder (RK3399 VEPU2).
  *
- *   h264e-test -i in.yuv -o out.h264 -w 720 -h 1440 [-f nv12|xrgb|xbgr]
+ *   h264e-test -i in.yuv -o out.h264 -w 720 -h 1440 [-f nv12|yuyv|xrgb|xbgr]
  *              [-q 28] [-n frames] [-g gop] [-d /dev/videoN] [-s stride_px]
  *
- * Reads raw frames (NV12, or 32-bit RGB with bytes B,G,R,X / R,G,B,X),
+ * Reads raw frames (NV12, YUYV, or 32-bit RGB with bytes B,G,R,X / R,G,B,X),
  * writes an Annex B stream: SPS + PPS once, then one slice NAL per frame
  * as produced by the hardware. Constant QP, CAVLC, Baseline profile.
  * The first frame is IDR, then P frames (every -g frames another IDR).
@@ -228,9 +228,11 @@ int main(int argc, char **argv)
 		}
 	}
 	if (!in || !out)
-		die("usage: %s -i in -o out.h264 [-w W -h H -f nv12|xrgb|xbgr -q QP -n N -g GOP -d DEV]", argv[0]);
+		die("usage: %s -i in -o out.h264 [-w W -h H -f nv12|yuyv|xrgb|xbgr -q QP -n N -g GOP -d DEV]", argv[0]);
 	if (!strcmp(fmtname, "nv12")) {
 		pixfmt = V4L2_PIX_FMT_NV12; frame_size = (size_t)w * h * 3 / 2;
+	} else if (!strcmp(fmtname, "yuyv")) {
+		pixfmt = V4L2_PIX_FMT_YUYV; frame_size = (size_t)w * h * 2;
 	} else if (!strcmp(fmtname, "xrgb")) {
 		pixfmt = V4L2_PIX_FMT_XRGB32; frame_size = (size_t)w * h * 4;
 	} else if (!strcmp(fmtname, "xbgr")) {
@@ -262,13 +264,15 @@ int main(int argc, char **argv)
 	fmt.fmt.pix_mp.num_planes = 1;
 	if (stride_px)
 		fmt.fmt.pix_mp.plane_fmt[0].bytesperline =
-			stride_px * (pixfmt == V4L2_PIX_FMT_NV12 ? 1 : 4);
+			stride_px * (pixfmt == V4L2_PIX_FMT_NV12 ? 1 :
+				     pixfmt == V4L2_PIX_FMT_YUYV ? 2 : 4);
 	xioctl(fd, VIDIOC_S_FMT, &fmt, "S_FMT output");
 	if (fmt.fmt.pix_mp.pixelformat != pixfmt || fmt.fmt.pix_mp.width != (unsigned)w ||
 	    fmt.fmt.pix_mp.height != (unsigned)h)
 		die("output format not accepted: %.4s %ux%u", (char *)&fmt.fmt.pix_mp.pixelformat,
 		    fmt.fmt.pix_mp.width, fmt.fmt.pix_mp.height);
-	unsigned bpp = pixfmt == V4L2_PIX_FMT_NV12 ? 1 : 4;
+	unsigned bpp = pixfmt == V4L2_PIX_FMT_NV12 ? 1 :
+		       pixfmt == V4L2_PIX_FMT_YUYV ? 2 : 4;
 	unsigned bpl = fmt.fmt.pix_mp.plane_fmt[0].bytesperline;
 	if (bpl != (unsigned)(stride_px ? stride_px : w) * bpp)
 		die("unexpected stride %u", bpl);
@@ -300,7 +304,8 @@ int main(int argc, char **argv)
 	if (!fin || !fout)
 		die("cannot open files");
 	frame = malloc(frame_size);
-	write_sps_pps(fout, w, h, qp, pixfmt != V4L2_PIX_FMT_NV12);
+	write_sps_pps(fout, w, h, qp, pixfmt != V4L2_PIX_FMT_NV12 &&
+		      pixfmt != V4L2_PIX_FMT_YUYV);
 
 	type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
 	xioctl(fd, VIDIOC_STREAMON, &type, "STREAMON out");
