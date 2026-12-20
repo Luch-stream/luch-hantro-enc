@@ -17,6 +17,10 @@
  * larger than the minimum (a DMA-BUF of another stride): a multiple of 16
  * pixels, single-plane formats only. MMAP and DMABUF memory.
  *
+ * Rotation (params.rotate, for a screen turned on its side): the OUTPUT format
+ * is the picture as it is in memory (W x H), the encoded picture is H x W,
+ * turned by the VPU as it reads it. Both sides a multiple of 16 then.
+ *
  * Errors: a frame that fails (stream buffer full, bus error, the watchdog's
  * timeout which resets the core) comes back with V4L2_BUF_FLAG_ERROR and
  * leaves the reference as it was; userspace sends an IDR next. The CAPTURE buffer gets one slice NAL unit in Annex B form
@@ -43,6 +47,10 @@
 #define LUCH_CID_H264E_BASE		(V4L2_CID_CODEC_BASE + 0x1f00)
 #define LUCH_CID_H264E_PARAMS		(LUCH_CID_H264E_BASE + 0)
 #define LUCH_CID_H264E_FEEDBACK		(LUCH_CID_H264E_BASE + 1)
+
+#define LUCH_H264E_ROTATE_NONE		0
+#define LUCH_H264E_ROTATE_CW		1	/* 90 degrees clockwise */
+#define LUCH_H264E_ROTATE_CCW		2	/* 90 degrees counter-clockwise */
 
 #define LUCH_H264E_FRAME_P		0
 #define LUCH_H264E_FRAME_IDR		1
@@ -81,7 +89,9 @@ struct luch_h264e_params {
 	__s32 cp_qp_delta[7];
 	__u32 mad_threshold;
 	__s32 mad_qp_delta;
-	__u32 reserved[8];
+	__u8 rotate;			/* LUCH_H264E_ROTATE_* */
+	__u8 reserved8[3];
+	__u32 reserved[7];
 };
 
 struct luch_h264e_feedback {

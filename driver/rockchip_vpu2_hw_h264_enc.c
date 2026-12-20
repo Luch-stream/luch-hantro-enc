@@ -203,7 +203,10 @@ int rockchip_vpu2_h264_enc_run(struct hantro_ctx *ctx)
 	p = (const struct luch_h264e_params *)h->params->p_cur.p_u8;
 	if (p->abi != LUCH_H264E_ABI || p->qp > 51 || p->qp_min > p->qp_max ||
 	    p->qp_max > 51 || p->pic_init_qp > 51 ||
-	    p->csc >= ARRAY_SIZE(csc_coefs)) {
+	    p->csc >= ARRAY_SIZE(csc_coefs) ||
+	    p->rotate > LUCH_H264E_ROTATE_CCW ||
+	    (p->rotate && (ctx->src_fmt.width % MB_DIM ||
+			   ctx->src_fmt.height % MB_DIM))) {
 		vpu_err("h264e: bad params (abi %u qp %u [%u..%u])\n",
 			p->abi, p->qp, p->qp_min, p->qp_max);
 		hantro_end_prepare_run(ctx);
@@ -215,6 +218,10 @@ int rockchip_vpu2_h264_enc_run(struct hantro_ctx *ctx)
 		hantro_end_prepare_run(ctx);
 		return -EINVAL;
 	}
+	/*
+	 * A turned picture: the macroblock registers keep the source's size
+	 * (src_fmt), the VPU turns it as it reads it.
+	 */
 	qp = p->qp;
 	rgb = ctx->vpu_src_fmt->enc_fmt == ROCKCHIP_VPU_ENC_FMT_RGB888;
 
@@ -288,7 +295,7 @@ int rockchip_vpu2_h264_enc_run(struct hantro_ctx *ctx)
 
 	reg = VEPU_REG_MAD_THRESHOLD(p->mad_threshold) |
 	      VEPU_REG_IN_IMG_CTRL_FMT(ctx->vpu_src_fmt->enc_fmt) |
-	      VEPU_REG_IN_IMG_ROTATE_MODE(0);
+	      VEPU_REG_IN_IMG_ROTATE_MODE(p->rotate);
 	vepu_write_relaxed(vpu, reg, VEPU_REG_ENC_CTRL1);
 
 	reg = VEPU_REG_INTRA16X16_MODE(h264_intra16_favor[qp]) |
