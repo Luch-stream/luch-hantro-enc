@@ -257,6 +257,14 @@ int rockchip_vpu2_h264_enc_run(struct hantro_ctx *ctx)
 	if (!idr && !h->ref_valid)
 		return h264e_reject(ctx, "P frame without reference");
 	/*
+	 * The reconstruction buffers were sized for the OUTPUT format at
+	 * STREAMON of CAPTURE. The encoder lets the OUTPUT format change
+	 * as long as the OUTPUT queue has no buffers, so check that the
+	 * picture the VPU is about to write still fits.
+	 */
+	if (luma * 3 / 2 > h->rec[0].size)
+		return h264e_reject(ctx, "picture larger than at STREAMON");
+	/*
 	 * A turned picture: the macroblock registers keep the source's size
 	 * (src_fmt), the VPU turns it as it reads it.
 	 */
