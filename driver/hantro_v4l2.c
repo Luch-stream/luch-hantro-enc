@@ -253,6 +253,12 @@ static int vidioc_enum_fmt(struct file *file, void *priv,
 			continue;
 		if (j == index) {
 			f->pixelformat = fmt->fourcc;
+			if (fmt->fourcc == V4L2_PIX_FMT_LUCH_H264) {
+				/* Unknown to v4l2-core: avoid its WARN. */
+				strscpy(f->description, "Luch H.264 slice (private)",
+					sizeof(f->description));
+				f->flags |= V4L2_FMT_FLAG_COMPRESSED;
+			}
 			return 0;
 		}
 		++j;

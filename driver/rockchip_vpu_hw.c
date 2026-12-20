@@ -61,6 +61,79 @@ static const struct hantro_fmt rockchip_vpu_enc_fmts[] = {
 	},
 };
 
+/*
+ * RK3399 VEPU2: same as above plus 32-bit RGB input and H.264 output
+ * (luch-hantro-enc). JPEG stays first so it remains the default coded format.
+ */
+static const struct hantro_fmt rk3399_vpu_enc_fmts[] = {
+	{
+		.fourcc = V4L2_PIX_FMT_YUV420M,
+		.codec_mode = HANTRO_MODE_NONE,
+		.enc_fmt = ROCKCHIP_VPU_ENC_FMT_YUV420P,
+	},
+	{
+		.fourcc = V4L2_PIX_FMT_NV12M,
+		.codec_mode = HANTRO_MODE_NONE,
+		.enc_fmt = ROCKCHIP_VPU_ENC_FMT_YUV420SP,
+	},
+	{
+		.fourcc = V4L2_PIX_FMT_YUYV,
+		.codec_mode = HANTRO_MODE_NONE,
+		.enc_fmt = ROCKCHIP_VPU_ENC_FMT_YUYV422,
+	},
+	{
+		.fourcc = V4L2_PIX_FMT_UYVY,
+		.codec_mode = HANTRO_MODE_NONE,
+		.enc_fmt = ROCKCHIP_VPU_ENC_FMT_UYVY422,
+	},
+	{
+		.fourcc = V4L2_PIX_FMT_NV12,
+		.codec_mode = HANTRO_MODE_NONE,
+		.enc_fmt = ROCKCHIP_VPU_ENC_FMT_YUV420SP,
+	},
+	{
+		/* Memory bytes B, G, R, X (DRM XRGB8888). */
+		.fourcc = V4L2_PIX_FMT_XRGB32,
+		.codec_mode = HANTRO_MODE_NONE,
+		.enc_fmt = ROCKCHIP_VPU_ENC_FMT_RGB888,
+		.rgb_r_msb = 23, .rgb_g_msb = 15, .rgb_b_msb = 7,
+	},
+	{
+		/* Memory bytes R, G, B, X (DRM XBGR8888). */
+		.fourcc = V4L2_PIX_FMT_XBGR32,
+		.codec_mode = HANTRO_MODE_NONE,
+		.enc_fmt = ROCKCHIP_VPU_ENC_FMT_RGB888,
+		.rgb_r_msb = 7, .rgb_g_msb = 15, .rgb_b_msb = 23,
+	},
+	{
+		.fourcc = V4L2_PIX_FMT_JPEG,
+		.codec_mode = HANTRO_MODE_JPEG_ENC,
+		.max_depth = 2,
+		.header_size = JPEG_HEADER_SIZE,
+		.frmsize = {
+			.min_width = 96,
+			.max_width = 8192,
+			.step_width = MB_DIM,
+			.min_height = 32,
+			.max_height = 8192,
+			.step_height = MB_DIM,
+		},
+	},
+	{
+		.fourcc = V4L2_PIX_FMT_LUCH_H264,
+		.codec_mode = HANTRO_MODE_H264_ENC,
+		.max_depth = 2,
+		.frmsize = {
+			.min_width = 96,
+			.max_width = 1920,
+			.step_width = MB_DIM,
+			.min_height = 96,
+			.max_height = 1920,
+			.step_height = MB_DIM,
+		},
+	},
+};
+
 static const struct hantro_fmt rockchip_vpu1_postproc_fmts[] = {
 	{
 		.fourcc = V4L2_PIX_FMT_YUYV,
@@ -409,6 +482,7 @@ static irqreturn_t rockchip_vpu2_vepu_irq(int irq, void *dev_id)
 	u32 status;
 
 	status = vepu_read(vpu, VEPU_REG_INTERRUPT);
+	vpu->enc_irq_status = status;
 	state = (status & VEPU_REG_INTERRUPT_FRAME_READY) ?
 		VB2_BUF_STATE_DONE : VB2_BUF_STATE_ERROR;
 
@@ -577,6 +651,13 @@ static const struct hantro_codec_ops rk3399_vpu_codec_ops[] = {
 		.reset = rockchip_vpu2_enc_reset,
 		.done = rockchip_vpu2_jpeg_enc_done,
 	},
+	[HANTRO_MODE_H264_ENC] = {
+		.run = rockchip_vpu2_h264_enc_run,
+		.reset = rockchip_vpu2_enc_reset,
+		.init = rockchip_vpu2_h264_enc_init,
+		.exit = rockchip_vpu2_h264_enc_exit,
+		.done = rockchip_vpu2_h264_enc_done,
+	},
 	[HANTRO_MODE_H264_DEC] = {
 		.run = rockchip_vpu2_h264_dec_run,
 		.reset = rockchip_vpu2_dec_reset,
@@ -743,12 +824,12 @@ const struct hantro_variant rk3328_vpu_variant = {
  */
 const struct hantro_variant rk3399_vpu_variant = {
 	.enc_offset = 0x0,
-	.enc_fmts = rockchip_vpu_enc_fmts,
-	.num_enc_fmts = ARRAY_SIZE(rockchip_vpu_enc_fmts),
+	.enc_fmts = rk3399_vpu_enc_fmts,
+	.num_enc_fmts = ARRAY_SIZE(rk3399_vpu_enc_fmts),
 	.dec_offset = 0x400,
 	.dec_fmts = rk3399_vpu_dec_fmts,
 	.num_dec_fmts = ARRAY_SIZE(rk3399_vpu_dec_fmts),
-	.codec = HANTRO_JPEG_ENCODER | HANTRO_MPEG2_DECODER |
+	.codec = HANTRO_JPEG_ENCODER | HANTRO_H264_ENCODER | HANTRO_MPEG2_DECODER |
 		 HANTRO_VP8_DECODER,
 	.codec_ops = rk3399_vpu_codec_ops,
 	.irqs = rockchip_vpu2_irqs,

@@ -406,6 +406,26 @@ static const struct v4l2_ctrl_ops hantro_av1_ctrl_ops = {
 	.s_ctrl = hantro_av1_s_ctrl,
 };
 
+static int hantro_h264e_g_volatile_ctrl(struct v4l2_ctrl *ctrl)
+{
+	struct hantro_ctx *ctx = container_of(ctrl->handler, struct hantro_ctx,
+					      ctrl_handler);
+
+	if (ctrl->id != LUCH_CID_H264E_FEEDBACK)
+		return -EINVAL;
+	/* The union member is only valid in H.264 encoding mode. */
+	if (ctx->vpu_dst_fmt && ctx->vpu_dst_fmt->codec_mode == HANTRO_MODE_H264_ENC)
+		memcpy(ctrl->p_new.p_u8, &ctx->h264_enc.fb,
+		       sizeof(struct luch_h264e_feedback));
+	else
+		memset(ctrl->p_new.p_u8, 0, sizeof(struct luch_h264e_feedback));
+	return 0;
+}
+
+static const struct v4l2_ctrl_ops hantro_h264e_ctrl_ops = {
+	.g_volatile_ctrl = hantro_h264e_g_volatile_ctrl,
+};
+
 #define HANTRO_JPEG_ACTIVE_MARKERS	(V4L2_JPEG_ACTIVE_MARKER_APP0 | \
 					 V4L2_JPEG_ACTIVE_MARKER_COM | \
 					 V4L2_JPEG_ACTIVE_MARKER_DQT | \
@@ -413,6 +433,27 @@ static const struct v4l2_ctrl_ops hantro_av1_ctrl_ops = {
 
 static const struct hantro_ctrl controls[] = {
 	{
+		.codec = HANTRO_H264_ENCODER,
+		.cfg = {
+			.id = LUCH_CID_H264E_PARAMS,
+			.name = "Luch H264 Encode Params",
+			.type = V4L2_CTRL_TYPE_U8,
+			.min = 0, .max = 255, .step = 1, .def = 0,
+			.dims = { sizeof(struct luch_h264e_params) },
+		},
+	}, {
+		.codec = HANTRO_H264_ENCODER,
+		.cfg = {
+			.id = LUCH_CID_H264E_FEEDBACK,
+			.name = "Luch H264 Encode Feedback",
+			.type = V4L2_CTRL_TYPE_U8,
+			.min = 0, .max = 255, .step = 1, .def = 0,
+			.dims = { sizeof(struct luch_h264e_feedback) },
+			.flags = V4L2_CTRL_FLAG_READ_ONLY |
+				 V4L2_CTRL_FLAG_VOLATILE,
+			.ops = &hantro_h264e_ctrl_ops,
+		},
+	}, {
 		.codec = HANTRO_JPEG_ENCODER,
 		.cfg = {
 			.id = V4L2_CID_JPEG_COMPRESSION_QUALITY,

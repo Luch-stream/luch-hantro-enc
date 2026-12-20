@@ -1,4 +1,4 @@
-ccflags-y += -DLUCH_HANTRO_VERSION=\"0.1-luch\"
+ccflags-y += -DLUCH_HANTRO_VERSION=\"0.2-luch-h264e\"
 # Out-of-tree build of hantro-vpu (drivers/media/platform/verisilicon) for
 # ALT kernel-image-pine 6.18.x. CONFIG_VIDEO_HANTRO_ROCKCHIP/SUNXI come from
 # the kernel's own autoconf.h; we just mirror the Makefile with them forced on.
@@ -23,6 +23,7 @@ hantro-vpu-y += \
 		hantro_vp8.o \
 		hantro_vp9.o \
 		rockchip_vpu2_hw_jpeg_enc.o \
+		rockchip_vpu2_hw_h264_enc.o \
 		rockchip_vpu2_hw_h264_dec.o \
 		rockchip_vpu2_hw_mpeg2_dec.o \
 		rockchip_vpu2_hw_vp8_dec.o \

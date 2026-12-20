@@ -17,6 +17,7 @@
 
 #include "rockchip_av1_entropymode.h"
 #include "rockchip_av1_filmgrain.h"
+#include "luch-h264e.h"
 
 #define DEC_8190_ALIGN_MASK	0x07U
 
@@ -316,6 +317,24 @@ struct hantro_av1_frame_ref {
  * @cdfs_last_ndvc:	stored mv probabilities structures
  * @current_frame_index: index of the current in frame_refs array
  */
+/**
+ * struct hantro_h264_enc_hw_ctx - H.264 encoder (VEPU2) context
+ * @rec:	two reconstruction frames (NV12), used ping-pong
+ * @cur:	index of the reconstruction buffer for the next frame
+ * @ref_valid:	the other buffer holds a valid reference
+ * @params:	LUCH_CID_H264E_PARAMS control
+ * @fb:		feedback of the last finished frame
+ * @start:	time of the ENCODE_START write
+ */
+struct hantro_h264_enc_hw_ctx {
+	struct hantro_aux_buf rec[2];
+	unsigned int cur;
+	bool ref_valid;
+	struct v4l2_ctrl *params;
+	struct luch_h264e_feedback fb;
+	ktime_t start;
+};
+
 struct hantro_av1_dec_hw_ctx {
 	struct hantro_aux_buf db_data_col;
 	struct hantro_aux_buf db_ctrl_col;
@@ -400,6 +419,7 @@ enum hantro_enc_fmt {
 	ROCKCHIP_VPU_ENC_FMT_YUV420SP = 1,
 	ROCKCHIP_VPU_ENC_FMT_YUYV422 = 2,
 	ROCKCHIP_VPU_ENC_FMT_UYVY422 = 3,
+	ROCKCHIP_VPU_ENC_FMT_RGB888 = 7,
 };
 
 extern const struct hantro_variant imx8mm_vpu_g1_variant;
@@ -438,6 +458,10 @@ void hantro_g1_reset(struct hantro_ctx *ctx);
 
 int hantro_h1_jpeg_enc_run(struct hantro_ctx *ctx);
 int rockchip_vpu2_jpeg_enc_run(struct hantro_ctx *ctx);
+int rockchip_vpu2_h264_enc_init(struct hantro_ctx *ctx);
+void rockchip_vpu2_h264_enc_exit(struct hantro_ctx *ctx);
+int rockchip_vpu2_h264_enc_run(struct hantro_ctx *ctx);
+void rockchip_vpu2_h264_enc_done(struct hantro_ctx *ctx);
 void hantro_h1_jpeg_enc_done(struct hantro_ctx *ctx);
 void rockchip_vpu2_jpeg_enc_done(struct hantro_ctx *ctx);
 
