@@ -69,12 +69,15 @@ static const u32 h264_skip_sad_penalty[52] = {
 	12,  11,   9,   8,   7,   5,   4,   3,   2,   1
 };
 
-/* RGB->YUV (BT.601 limited range) coefficients, from MPP. */
-#define CSC_A	19589
-#define CSC_B	38443
-#define CSC_C	7504
-#define CSC_E	37008
-#define CSC_F	46740
+/*
+ * RGB->YUV coefficients (Q16): Y = A*R + B*G + C*B, Cb = E*(B-Y) + 128,
+ * Cr = F*(R-Y) + 128. Full range: VEPU2 adds no offset. BT.601 from MPP,
+ * BT.709 from Kr=0.2126, Kb=0.0722.
+ */
+static const u32 csc_coefs[2][5] = {
+	[LUCH_H264E_CSC_BT601] = { 19589, 38443, 7504, 37008, 46740 },
+	[LUCH_H264E_CSC_BT709] = { 13933, 46871, 4732, 35317, 41615 },
+};
 
 static s32 exp_golomb_signed(s32 val)
 {
@@ -199,7 +202,8 @@ int rockchip_vpu2_h264_enc_run(struct hantro_ctx *ctx)
 
 	p = (const struct luch_h264e_params *)h->params->p_cur.p_u8;
 	if (p->abi != LUCH_H264E_ABI || p->qp > 51 || p->qp_min > p->qp_max ||
-	    p->qp_max > 51 || p->pic_init_qp > 51) {
+	    p->qp_max > 51 || p->pic_init_qp > 51 ||
+	    p->csc >= ARRAY_SIZE(csc_coefs)) {
 		vpu_err("h264e: bad params (abi %u qp %u [%u..%u])\n",
 			p->abi, p->qp, p->qp_min, p->qp_max);
 		hantro_end_prepare_run(ctx);
@@ -245,6 +249,11 @@ int rockchip_vpu2_h264_enc_run(struct hantro_ctx *ctx)
 		reg |= VEPU_REG_ENTROPY_CODING_MODE;
 	if (p->transform_8x8)
 		reg |= VEPU_REG_H264_TRANS8X8_MODE;
+	/*
+	 * No 4x4 inter partitions: from level 3.1 on, H.264 limits the motion
+	 * vectors of two macroblocks to 16, which 4x4 blocks can exceed.
+	 */
+	reg |= VEPU_REG_H264_INTER4X4_MODE;
 	reg |= VEPU_REG_H264_SLICE_SIZE(p->slice_size_mb_rows);
 	vepu_write_relaxed(vpu, reg, VEPU_REG_ENC_CTRL0);
 
@@ -312,13 +321,15 @@ int rockchip_vpu2_h264_enc_run(struct hantro_ctx *ctx)
 	vepu_write_relaxed(vpu, 0, VEPU_REG_STABILIZATION_OUTPUT);
 
 	if (rgb) {
-		vepu_write_relaxed(vpu, VEPU_REG_RGB2YUV_CONVERSION_COEFB(CSC_B) |
-				   VEPU_REG_RGB2YUV_CONVERSION_COEFA(CSC_A),
+		const u32 *k = csc_coefs[p->csc];
+
+		vepu_write_relaxed(vpu, VEPU_REG_RGB2YUV_CONVERSION_COEFB(k[1]) |
+				   VEPU_REG_RGB2YUV_CONVERSION_COEFA(k[0]),
 				   VEPU_REG_RGB2YUV_CONVERSION_COEF1);
-		vepu_write_relaxed(vpu, VEPU_REG_RGB2YUV_CONVERSION_COEFE(CSC_E) |
-				   VEPU_REG_RGB2YUV_CONVERSION_COEFC(CSC_C),
+		vepu_write_relaxed(vpu, VEPU_REG_RGB2YUV_CONVERSION_COEFE(k[3]) |
+				   VEPU_REG_RGB2YUV_CONVERSION_COEFC(k[2]),
 				   VEPU_REG_RGB2YUV_CONVERSION_COEF2);
-		vepu_write_relaxed(vpu, VEPU_REG_RGB2YUV_CONVERSION_COEFF(CSC_F),
+		vepu_write_relaxed(vpu, VEPU_REG_RGB2YUV_CONVERSION_COEFF(k[4]),
 				   VEPU_REG_RGB2YUV_CONVERSION_COEF3);
 		/* Bit position of each channel's MSB in the 32-bit word. */
 		vepu_write_relaxed(vpu,

@@ -6,9 +6,20 @@
  * GStreamer and browsers do not take /dev/videoN for a stateful encoder.
  *
  * Per frame, userspace sets LUCH_CID_H264E_PARAMS (U8 array holding
- * struct luch_h264e_params), either directly or through a media request
- * bound to the OUTPUT buffer, then queues one OUTPUT (raw) and one CAPTURE
- * buffer. The CAPTURE buffer gets one slice NAL unit in Annex B form
+ * struct luch_h264e_params) with VIDIOC_S_EXT_CTRLS, then queues one OUTPUT
+ * (raw) and one CAPTURE buffer, and waits for both to come back before it
+ * sets the next frame's params: with one frame in flight the control read at
+ * device_run is always that frame's (no media request needed).
+ *
+ * OUTPUT: NV12, YUV420M, YUYV, UYVY, XRGB32 (bytes B,G,R,X), XBGR32. Width
+ * and height are rounded up to whole macroblocks; a smaller visible picture
+ * is cropped with the SPS frame_cropping fields. bytesperline may be set
+ * larger than the minimum (a DMA-BUF of another stride): a multiple of 16
+ * pixels, single-plane formats only. MMAP and DMABUF memory.
+ *
+ * Errors: a frame that fails (stream buffer full, bus error, the watchdog's
+ * timeout which resets the core) comes back with V4L2_BUF_FLAG_ERROR and
+ * leaves the reference as it was; userspace sends an IDR next. The CAPTURE buffer gets one slice NAL unit in Annex B form
  * (start code + NAL header + slice header + data), written by the hardware.
  * SPS/PPS are written by userspace and must match the hardware assumptions:
  *   frame_mbs_only_flag=1, pic_order_cnt_type=2,
@@ -36,6 +47,13 @@
 #define LUCH_H264E_FRAME_P		0
 #define LUCH_H264E_FRAME_IDR		1
 
+/*
+ * RGB->YUV matrix for 32-bit RGB input. VEPU2 has no offset, so the result
+ * is always full range: the VUI must say video_full_range_flag=1.
+ */
+#define LUCH_H264E_CSC_BT601		0
+#define LUCH_H264E_CSC_BT709		1
+
 struct luch_h264e_params {
 	__u32 abi;			/* LUCH_H264E_ABI */
 	__u8 frame_type;		/* LUCH_H264E_FRAME_* */
@@ -53,7 +71,7 @@ struct luch_h264e_params {
 	__u8 transform_8x8;		/* PPS transform_8x8_mode_flag */
 	__u8 constrained_intra_pred;
 	__u8 slice_size_mb_rows;	/* 0 = one slice per frame */
-	__u8 reserved0;
+	__u8 csc;			/* RGB input: LUCH_H264E_CSC_* */
 	__u16 frame_num;
 	__u16 idr_pic_id;		/* hardware keeps 4 bits */
 	/* Macroblock rate control (checkpoints), 0 = off. */

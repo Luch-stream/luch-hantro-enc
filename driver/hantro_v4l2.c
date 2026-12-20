@@ -365,9 +365,29 @@ static int hantro_try_fmt(const struct hantro_ctx *ctx,
 				       &vpu_fmt->frmsize);
 
 	if (!coded) {
+		u32 bpl = pix_mp->plane_fmt[0].bytesperline;
+
 		/* Fill remaining fields */
 		v4l2_fill_pixfmt_mp(pix_mp, fmt->fourcc, pix_mp->width,
 				    pix_mp->height);
+		/*
+		 * luch-hantro-enc: an encoder's raw picture may come with a
+		 * larger stride (a DMA-BUF), a multiple of 16 pixels, in
+		 * single-plane formats.
+		 */
+		if (ctx->is_encoder && pix_mp->num_planes == 1 &&
+		    bpl > pix_mp->plane_fmt[0].bytesperline &&
+		    bpl <= 4 * 8192) {
+			u32 min = pix_mp->plane_fmt[0].bytesperline;
+			u32 px = min / pix_mp->width;
+
+			if (px && bpl % px == 0 && (bpl / px) % MB_DIM == 0) {
+				pix_mp->plane_fmt[0].sizeimage =
+					div_u64((u64)pix_mp->plane_fmt[0].sizeimage *
+						bpl, min);
+				pix_mp->plane_fmt[0].bytesperline = bpl;
+			}
+		}
 		if (ctx->vpu_src_fmt->fourcc == V4L2_PIX_FMT_H264_SLICE &&
 		    !hantro_needs_postproc(ctx, fmt))
 			pix_mp->plane_fmt[0].sizeimage +=
