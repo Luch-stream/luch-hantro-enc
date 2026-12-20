@@ -295,6 +295,24 @@ struct hantro_av1_frame_ref {
 };
 
 /**
+ * struct hantro_h264_enc_hw_ctx - H.264 encoder (VEPU2) context
+ * @rec:	two reconstruction frames (NV12), used ping-pong
+ * @cur:	index of the reconstruction buffer for the next frame
+ * @ref_valid:	the other buffer holds a valid reference
+ * @params:	LUCH_CID_H264E_PARAMS control
+ * @fb:		feedback of the last finished frame
+ * @start:	time of the ENCODE_START write
+ */
+struct hantro_h264_enc_hw_ctx {
+	struct hantro_aux_buf rec[2];
+	unsigned int cur;
+	bool ref_valid;
+	struct v4l2_ctrl *params;
+	struct luch_h264e_feedback fb;
+	ktime_t start;
+};
+
+/**
  * struct hantro_av1_dec_hw_ctx
  * @db_data_col:	db tile col data buffer
  * @db_ctrl_col:	db tile col ctrl buffer
@@ -320,24 +338,6 @@ struct hantro_av1_frame_ref {
  * @cdfs_last_ndvc:	stored mv probabilities structures
  * @current_frame_index: index of the current in frame_refs array
  */
-/**
- * struct hantro_h264_enc_hw_ctx - H.264 encoder (VEPU2) context
- * @rec:	two reconstruction frames (NV12), used ping-pong
- * @cur:	index of the reconstruction buffer for the next frame
- * @ref_valid:	the other buffer holds a valid reference
- * @params:	LUCH_CID_H264E_PARAMS control
- * @fb:		feedback of the last finished frame
- * @start:	time of the ENCODE_START write
- */
-struct hantro_h264_enc_hw_ctx {
-	struct hantro_aux_buf rec[2];
-	unsigned int cur;
-	bool ref_valid;
-	struct v4l2_ctrl *params;
-	struct luch_h264e_feedback fb;
-	ktime_t start;
-};
-
 struct hantro_av1_dec_hw_ctx {
 	struct hantro_aux_buf db_data_col;
 	struct hantro_aux_buf db_ctrl_col;
