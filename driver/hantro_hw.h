@@ -21,6 +21,9 @@
 
 #define DEC_8190_ALIGN_MASK	0x07U
 
+/* VEPU2 input row length register: 14 bits, in pixels, whole macroblocks. */
+#define HANTRO_ENC_MAX_ROW_PIXELS	(0x3fff & ~(MB_DIM - 1))
+
 #define MB_DIM			16
 #define TILE_MB_DIM		4
 #define MB_WIDTH(w)		DIV_ROUND_UP(w, MB_DIM)

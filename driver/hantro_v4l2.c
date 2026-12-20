@@ -359,6 +359,18 @@ static int hantro_try_fmt(const struct hantro_ctx *ctx,
 		vpu_fmt = fmt;
 	}
 
+	/*
+	 * 32-bit RGB input needs the colour conversion only the H.264
+	 * encoder programs: other coded formats get the default raw one.
+	 */
+	if (ctx->is_encoder && !coded &&
+	    fmt->enc_fmt == ROCKCHIP_VPU_ENC_FMT_RGB888 &&
+	    vpu_fmt->codec_mode != HANTRO_MODE_H264_ENC) {
+		fmt = hantro_get_default_fmt(ctx, coded, HANTRO_DEFAULT_BIT_DEPTH,
+					     HANTRO_AUTO_POSTPROC);
+		pix_mp->pixelformat = fmt->fourcc;
+	}
+
 	pix_mp->field = V4L2_FIELD_NONE;
 
 	v4l2_apply_frmsize_constraints(&pix_mp->width, &pix_mp->height,
@@ -371,17 +383,20 @@ static int hantro_try_fmt(const struct hantro_ctx *ctx,
 		v4l2_fill_pixfmt_mp(pix_mp, fmt->fourcc, pix_mp->width,
 				    pix_mp->height);
 		/*
-		 * luch-hantro-enc: an encoder's raw picture may come with a
-		 * larger stride (a DMA-BUF), a multiple of 16 pixels, in
-		 * single-plane formats.
+		 * The H.264 encoder takes a raw picture with a larger stride
+		 * (a DMA-BUF of another size) in single-plane formats: a
+		 * multiple of 16 pixels, within the 14-bit row length
+		 * register (in pixels).
 		 */
-		if (ctx->is_encoder && pix_mp->num_planes == 1 &&
-		    bpl > pix_mp->plane_fmt[0].bytesperline &&
-		    bpl <= 4 * 8192) {
+		if (ctx->is_encoder &&
+		    vpu_fmt->codec_mode == HANTRO_MODE_H264_ENC &&
+		    pix_mp->num_planes == 1 &&
+		    bpl > pix_mp->plane_fmt[0].bytesperline) {
 			u32 min = pix_mp->plane_fmt[0].bytesperline;
 			u32 px = min / pix_mp->width;
 
-			if (px && bpl % px == 0 && (bpl / px) % MB_DIM == 0) {
+			if (px && bpl % px == 0 && (bpl / px) % MB_DIM == 0 &&
+			    bpl / px <= HANTRO_ENC_MAX_ROW_PIXELS) {
 				pix_mp->plane_fmt[0].sizeimage =
 					div_u64((u64)pix_mp->plane_fmt[0].sizeimage *
 						bpl, min);
