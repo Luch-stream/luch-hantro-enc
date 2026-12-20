@@ -1155,6 +1155,8 @@ static int hantro_probe(struct platform_device *pdev)
 		}
 	}
 
+	dev_info(&pdev->dev, "luch-hantro-enc " LUCH_HANTRO_VERSION " (out-of-tree hantro-vpu)\n");
+
 	if (vpu->variant->init) {
 		ret = vpu->variant->init(vpu);
 		if (ret) {
@@ -1290,3 +1292,5 @@ MODULE_AUTHOR("Alpha Lin <Alpha.Lin@Rock-Chips.com>");
 MODULE_AUTHOR("Tomasz Figa <tfiga@chromium.org>");
 MODULE_AUTHOR("Ezequiel Garcia <ezequiel@collabora.com>");
 MODULE_DESCRIPTION("Hantro VPU codec driver");
+MODULE_VERSION(LUCH_HANTRO_VERSION);
+MODULE_INFO(luch, "out-of-tree hantro-vpu (luch-hantro-enc)");
