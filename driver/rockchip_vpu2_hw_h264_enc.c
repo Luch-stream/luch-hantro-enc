@@ -488,7 +488,9 @@ void rockchip_vpu2_h264_enc_done(struct hantro_ctx *ctx)
 	fb->abi = LUCH_H264E_ABI;
 	fb->status = vpu->enc_irq_status;
 	fb->sequence = ctx->sequence_cap;
-	fb->bytes = vepu_read(vpu, VEPU_REG_STR_BUF_LIMIT) / 8;
+	/* The register counts bits; never report more than the buffer holds. */
+	fb->bytes = min_t(u32, vepu_read(vpu, VEPU_REG_STR_BUF_LIMIT) / 8,
+			  vb2_plane_size(&dst_buf->vb2_buf, 0));
 	fb->qp_sum = ((vepu_read(vpu, VEPU_REG_QP_SUM_DIV2) >> 11) & 0x1fffff) * 2;
 	fb->mad_count = (vepu_read(vpu, VEPU_REG_MB_CTRL) >> 16) & 0xffff;
 	fb->rlc_count = (vepu_read(vpu, VEPU_REG_RLC_SUM) & 0x3fffff) * 4;
