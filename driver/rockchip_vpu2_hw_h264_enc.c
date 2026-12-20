@@ -151,14 +151,15 @@ static void set_src(struct hantro_dev *vpu, struct hantro_ctx *ctx,
 	/* Bytes per pixel of the first plane: 1 for NV12/I420, 2 YUYV, 4 RGB. */
 	u32 bpp = info ? info->bpp[0] : 1;
 	dma_addr_t base = vb2_dma_contig_plane_dma_addr(src, 0);
+	u32 reg;
 
 	for (i = 0; i < 3; i++)
 		vepu_write_relaxed(vpu, 0, regs[i]);
 
 	if (fmt->num_planes > 1) {
 		for (i = 0; i < fmt->num_planes; i++)
-			vepu_write_relaxed(vpu,
-				vb2_dma_contig_plane_dma_addr(src, i), regs[i]);
+			vepu_write_relaxed(vpu, vb2_dma_contig_plane_dma_addr(src, i),
+					   regs[i]);
 	} else {
 		/* Single-plane NV12 / I420 / packed: derive plane offsets. */
 		u32 ysize = fmt->plane_fmt[0].bytesperline * fmt->height;
@@ -175,11 +176,10 @@ static void set_src(struct hantro_dev *vpu, struct hantro_ctx *ctx,
 	}
 
 	/* Row length is in pixels. */
-	vepu_write_relaxed(vpu,
-		VEPU_REG_IN_IMG_CHROMA_OFFSET(0) |
-		VEPU_REG_IN_IMG_LUMA_OFFSET(0) |
-		VEPU_REG_IN_IMG_CTRL_ROW_LEN(fmt->plane_fmt[0].bytesperline / bpp),
-		VEPU_REG_INPUT_LUMA_INFO);
+	reg = VEPU_REG_IN_IMG_CHROMA_OFFSET(0) |
+	      VEPU_REG_IN_IMG_LUMA_OFFSET(0) |
+	      VEPU_REG_IN_IMG_CTRL_ROW_LEN(fmt->plane_fmt[0].bytesperline / bpp);
+	vepu_write_relaxed(vpu, reg, VEPU_REG_INPUT_LUMA_INFO);
 }
 
 static bool h264e_params_valid(const struct luch_h264e_params *p)
@@ -322,16 +322,16 @@ int rockchip_vpu2_h264_enc_run(struct hantro_ctx *ctx)
 
 	set_src(vpu, ctx, &src_buf->vb2_buf);
 
-	for (i = 0; i < 5; i++)
-		vepu_write_relaxed(vpu,
-			VEPU_REG_CHECKPOINT_CHECK1(p->cp_target[2 * i]) |
-			VEPU_REG_CHECKPOINT_CHECK0(p->cp_target[2 * i + 1]),
-			VEPU_REG_CHECKPOINT(i));
-	for (i = 0; i < 3; i++)
-		vepu_write_relaxed(vpu,
-			VEPU_REG_CHKPT_WORD_ERR_CHK1(p->cp_target_error[2 * i]) |
-			VEPU_REG_CHKPT_WORD_ERR_CHK0(p->cp_target_error[2 * i + 1]),
-			VEPU_REG_CHKPT_WORD_ERR(i));
+	for (i = 0; i < 5; i++) {
+		reg = VEPU_REG_CHECKPOINT_CHECK1(p->cp_target[2 * i]) |
+		      VEPU_REG_CHECKPOINT_CHECK0(p->cp_target[2 * i + 1]);
+		vepu_write_relaxed(vpu, reg, VEPU_REG_CHECKPOINT(i));
+	}
+	for (i = 0; i < 3; i++) {
+		reg = VEPU_REG_CHKPT_WORD_ERR_CHK1(p->cp_target_error[2 * i]) |
+		      VEPU_REG_CHKPT_WORD_ERR_CHK0(p->cp_target_error[2 * i + 1]);
+		vepu_write_relaxed(vpu, reg, VEPU_REG_CHKPT_WORD_ERR(i));
+	}
 	reg = VEPU_REG_CHKPT_DELTA_QP_CHK6(p->cp_qp_delta[6]) |
 	      VEPU_REG_CHKPT_DELTA_QP_CHK5(p->cp_qp_delta[5]) |
 	      VEPU_REG_CHKPT_DELTA_QP_CHK4(p->cp_qp_delta[4]) |
@@ -387,11 +387,10 @@ int rockchip_vpu2_h264_enc_run(struct hantro_ctx *ctx)
 		vepu_write_relaxed(vpu, VEPU_REG_RGB2YUV_CONVERSION_COEFF(k[4]),
 				   VEPU_REG_RGB2YUV_CONVERSION_COEF3);
 		/* Bit position of each channel's MSB in the 32-bit word. */
-		vepu_write_relaxed(vpu,
-			VEPU_REG_RGB_MASK_B_MSB(ctx->vpu_src_fmt->rgb_b_msb) |
-			VEPU_REG_RGB_MASK_G_MSB(ctx->vpu_src_fmt->rgb_g_msb) |
-			VEPU_REG_RGB_MASK_R_MSB(ctx->vpu_src_fmt->rgb_r_msb),
-			VEPU_REG_RGB_MASK_MSB);
+		reg = VEPU_REG_RGB_MASK_B_MSB(ctx->vpu_src_fmt->rgb_b_msb) |
+		      VEPU_REG_RGB_MASK_G_MSB(ctx->vpu_src_fmt->rgb_g_msb) |
+		      VEPU_REG_RGB_MASK_R_MSB(ctx->vpu_src_fmt->rgb_r_msb);
+		vepu_write_relaxed(vpu, reg, VEPU_REG_RGB_MASK_MSB);
 	} else {
 		vepu_write_relaxed(vpu, 0, VEPU_REG_RGB2YUV_CONVERSION_COEF1);
 		vepu_write_relaxed(vpu, 0, VEPU_REG_RGB2YUV_CONVERSION_COEF2);
@@ -469,6 +468,7 @@ int rockchip_vpu2_h264_enc_run(struct hantro_ctx *ctx)
 	      VEPU_REG_ENCODE_ENABLE;
 
 	hantro_end_prepare_run(ctx);
+	/* All the relaxed register writes land before the encoder starts. */
 	wmb();
 	h->start = ktime_get();
 	vepu_write(vpu, reg, VEPU_REG_ENCODE_START);

@@ -23,8 +23,10 @@
  *
  * Errors: a frame that fails (stream buffer full, bus error, the watchdog's
  * timeout which resets the core) comes back with V4L2_BUF_FLAG_ERROR and
- * leaves the reference as it was; userspace sends an IDR next. The CAPTURE buffer gets one slice NAL unit in Annex B form
- * (start code + NAL header + slice header + data), written by the hardware.
+ * leaves the reference as it was; userspace sends an IDR next.
+ *
+ * The CAPTURE buffer gets one slice NAL unit in Annex B form (start code +
+ * NAL header + slice header + data), written by the hardware.
  * SPS/PPS are written by userspace and must match the hardware assumptions:
  *   frame_mbs_only_flag=1, pic_order_cnt_type=2,
  *   log2_max_frame_num_minus4=12, deblocking_filter_control_present_flag=1,
