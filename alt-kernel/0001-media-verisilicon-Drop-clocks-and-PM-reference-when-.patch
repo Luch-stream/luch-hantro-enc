@@ -1,0 +1,48 @@
+From 24f104c02dd2e7877f389702e644dbf9c1b8870f Mon Sep 17 00:00:00 2001
+From: Anton Palgunov <toxblh@gmail.com>
+Date: Sun, 20 Dec 2026 23:01:15 +0000
+Subject: [PATCH 1/3] media: verisilicon: Drop clocks and PM reference when a
+ codec run fails
+
+device_run() takes a runtime PM reference and enables the clocks before
+calling the codec's .run(). When .run() fails, the job is finished with
+hantro_job_finish_no_pm(), which leaves both taken, so every refused job
+keeps the VPU powered with its clocks enabled. The same happens to the
+PM reference when clk_bulk_enable() fails.
+
+Finish a failed .run() with hantro_job_finish(), which drops both, and
+put the PM reference when enabling the clocks fails.
+
+Signed-off-by: Anton Palgunov <toxblh@gmail.com>
+---
+ drivers/media/platform/verisilicon/hantro_drv.c | 8 +++++---
+ 1 file changed, 5 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/media/platform/verisilicon/hantro_drv.c b/drivers/media/platform/verisilicon/hantro_drv.c
+index a35f6392c..5b4d0403b 100644
+--- a/drivers/media/platform/verisilicon/hantro_drv.c
++++ b/drivers/media/platform/verisilicon/hantro_drv.c
+@@ -182,15 +182,17 @@ static void device_run(void *priv)
+ 
+ 	ret = clk_bulk_enable(ctx->dev->variant->num_clocks, ctx->dev->clocks);
+ 	if (ret)
+-		goto err_cancel_job;
++		goto err_pm_put;
+ 
+ 	v4l2_m2m_buf_copy_metadata(src, dst, true);
+ 
++	/* On failure, drop the clocks and the PM reference taken above. */
+ 	if (ctx->codec_ops->run(ctx))
+-		goto err_cancel_job;
+-
++		hantro_job_finish(ctx->dev, ctx, VB2_BUF_STATE_ERROR);
+ 	return;
+ 
++err_pm_put:
++	pm_runtime_put_autosuspend(ctx->dev->dev);
+ err_cancel_job:
+ 	hantro_job_finish_no_pm(ctx->dev, ctx, VB2_BUF_STATE_ERROR);
+ }
+-- 
+2.54.0
+

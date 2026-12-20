@@ -1,0 +1,124 @@
+From ae05867d87794f12c82c30459568f6685da0b342 Mon Sep 17 00:00:00 2001
+From: Anton Palgunov <toxblh@gmail.com>
+Date: Sun, 20 Dec 2026 23:03:14 +0000
+Subject: [PATCH 0/3] kernel-image-pine: H.264 encoding on RK3399 VEPU2 (hantro-vpu)
+
+This series adds H.264 encoding to hantro-vpu on the Rockchip RK3399
+(PinePhone Pro, Pinebook Pro, RockPro64...), for ALT's kernel-image-pine.
+It is made against kernel-image-pine 6.18.68-alt1 (Sisyphus) and applies
+with git am without fuzz both to that tag and to plain v6.18.68: ALT
+carries no patches of its own to drivers/media/platform/verisilicon or to
+the other files touched here (only MAINTAINERS, elsewhere in the file).
+
+Why
+---
+Mainline drives the RK3399 VPU for decoding and for JPEG encoding only, so
+on these devices H.264 is encoded on the CPU. With these patches the VPU
+does it: 8.3-8.8 ms per 720x1440 frame (the PinePhone Pro screen), 16.4 ms
+per 1920x1088 frame, measured on a PinePhone Pro. Luch (screen mirroring,
+https://github.com/Luch-stream/luch-linux) uses it to mirror the phone's
+screen at 60 fps: luchd hands the compositor's buffers to the VPU as
+DMA-BUFs, in RGB and rotated, with no copy and no CPU colour conversion.
+The same code has been shipped as an out-of-tree module
+(https://github.com/Luch-stream/luch-hantro-enc) and used on ALT p11 with
+kernel-image-pine 6.18.29.
+
+The patches
+-----------
+1/3 is a fix to the existing driver, independent of the rest: when a
+    codec's .run() fails, device_run() leaked the runtime PM reference and
+    left the clocks enabled. It is a candidate for upstream on its own.
+2/3 adds the encoder's interface, include/uapi/linux/luch-h264e.h.
+3/3 adds the encoder: rockchip_vpu2_hw_h264_enc.c and its hooks in the
+    RK3399 variant. Every other SoC the driver supports is unchanged (it
+    was build-tested with the i.MX8M, SAMA5D4, Rockchip, Allwinner and
+    STM32MP25 variants all enabled).
+
+The interface, and why the header is in include/uapi/linux/
+------------------------------------------------------------
+Mainline has no uAPI for stateless hardware encoders yet: the V4L2
+stateless encoder interface is still an RFC on linux-media. So this
+encoder has a driver-private one, the one Luch already uses:
+
+- CAPTURE format 'LH64' (V4L2_PIX_FMT_LUCH_H264): one H.264 slice NAL
+  unit in Annex B form per frame, written by the hardware. A private
+  FourCC on purpose: GStreamer and browsers must not take the node for a
+  stateful H.264 encoder, which it is not (SPS/PPS and rate control are
+  userspace's work);
+- LUCH_CID_H264E_PARAMS (U8 array control, struct luch_h264e_params),
+  set before each frame;
+- LUCH_CID_H264E_FEEDBACK (read-only volatile U8 array control, struct
+  luch_h264e_feedback): statistics of the last frame.
+
+include/uapi/linux/ is where in-tree driver-private V4L2 interfaces live
+(aspeed-video.h, max2175.h, rkisp1-config.h, uvcvideo.h...), so the header
+is installed by "make headers_install" and comes with ALT's kernel headers
+packages as <linux/luch-h264e.h>; a header under drivers/ would not reach
+userspace at all. The name keeps the luch prefix of its identifiers, so
+nothing in the standard V4L2 headers (videodev2.h, v4l2-controls.h) is
+touched and no name can clash with a future mainline encoder interface.
+The control IDs sit at V4L2_CID_CODEC_BASE + 0x1f00, clear of the ranges
+used in the codec class. The structures carry an ABI number and reserved
+fields that must be zero, so they can grow without breaking luchd.
+
+When the stateless encoder uAPI lands in mainline, this encoder should move
+to it and these patches be dropped.
+
+Safety
+------
+The parameters come from userspace and go to hardware that does DMA, so
+the encoder checks them before it starts the VPU: the control is copied
+under its lock (it may change while a job is prepared) and every field is
+range-checked; a P frame without a reference and a picture larger than the
+reconstruction buffers allocated at STREAMON are refused; the input row
+length is computed per format and limited to what the register holds; a
+larger input stride is accepted only for single-plane formats and enlarges
+sizeimage, which vb2 checks against the buffer (MMAP or DMA-BUF); the
+output is bounded by the CAPTURE buffer's size and the reported payload is
+clamped to it. A refused frame comes back with V4L2_BUF_FLAG_ERROR.
+
+Testing
+-------
+- Built for arm64 with W=1, no warnings, against 6.18.68-alt1 with the
+  kernel-image-pine config (from /proc/config.gz of 6.18.29-pine-alt1,
+  olddefconfig), and with all hantro variants enabled; checkpatch --strict
+  clean (except its MAINTAINERS reminder: the directory is listed).
+- The encoder itself has run on a PinePhone Pro (6.18.29-pine-alt1) as the
+  out-of-tree module luch-hantro-enc 0.4: tools/h264e-test (NV12 and XRGB
+  input, larger stride bit-exact with the packed picture, rotation, PSNR
+  against the source) and luchd's 60 fps mirroring; tools/smoke.sh covers
+  the JPEG encoder and the VP8/MPEG-2 decoders.
+- This series is luch-hantro-enc 0.5: 0.4 plus the fixes of a review (the
+  parameter copy and checks, the reconstruction size check, the YUYV/UYVY
+  row length, the PM/clock leak). Those fixes are build-tested only so far;
+  the on-device run of 0.5 is still to be done and will be reported before
+  this is merged.
+
+Userspace
+---------
+luchd (luch-linux, element luchhantroh264enc in luchd/src/hantro.rs) and
+tools/h264e-test.c in luch-hantro-enc. Both use the encoder node found by
+its name, rockchip,rk3399-vpu-enc.
+
+Anton Palgunov (3):
+  media: verisilicon: Drop clocks and PM reference when a codec run
+    fails
+  media: uapi: Add the RK3399 VEPU2 H.264 encoder's private interface
+  media: verisilicon: Add H.264 encoding on RK3399 VEPU2
+
+ MAINTAINERS                                   |   1 +
+ drivers/media/platform/verisilicon/Makefile   |   1 +
+ drivers/media/platform/verisilicon/hantro.h   |   5 +
+ .../media/platform/verisilicon/hantro_drv.c   |  49 +-
+ .../media/platform/verisilicon/hantro_hw.h    |  27 +
+ .../media/platform/verisilicon/hantro_v4l2.c  |  41 ++
+ .../verisilicon/rockchip_vpu2_hw_h264_enc.c   | 511 ++++++++++++++++++
+ .../platform/verisilicon/rockchip_vpu_hw.c    |  87 ++-
+ include/uapi/linux/luch-h264e.h               | 114 ++++
+ 9 files changed, 830 insertions(+), 6 deletions(-)
+ create mode 100644 drivers/media/platform/verisilicon/rockchip_vpu2_hw_h264_enc.c
+ create mode 100644 include/uapi/linux/luch-h264e.h
+
+-- 
+2.54.0
+
