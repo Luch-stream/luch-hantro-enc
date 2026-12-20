@@ -5,7 +5,7 @@ busy=$(fuser /dev/video2 /dev/video3 2>/dev/null || true)
 if [ -n "$busy" ]; then echo "busy: $busy"; exit 1; fi
 if lsmod | grep -q '^hantro_vpu '; then rmmod hantro_vpu; fi
 case "$1" in
-ours)  insmod "$(dirname "$0")/driver/hantro-vpu.ko" ;;
+ours)  insmod "$(dirname "$0")/../driver/hantro-vpu.ko" ;;
 stock) modprobe hantro_vpu ;;
 *) echo "usage: $0 ours|stock"; exit 2 ;;
 esac
