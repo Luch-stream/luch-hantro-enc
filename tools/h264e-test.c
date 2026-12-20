@@ -3,7 +3,7 @@
  * h264e-test: drive the luch-hantro-enc H.264 encoder (RK3399 VEPU2).
  *
  *   h264e-test -i in.yuv -o out.h264 -w 720 -h 1440 [-f nv12|xrgb|xbgr]
- *              [-q 28] [-n frames] [-g gop] [-d /dev/videoN]
+ *              [-q 28] [-n frames] [-g gop] [-d /dev/videoN] [-s stride_px]
  *
  * Reads raw frames (NV12, or 32-bit RGB with bytes B,G,R,X / R,G,B,X),
  * writes an Annex B stream: SPS + PPS once, then one slice NAL per frame
@@ -197,7 +197,7 @@ static void set_ctrl(int fd, uint32_t id, void *p, uint32_t size, int get)
 int main(int argc, char **argv)
 {
 	const char *in = NULL, *out = NULL, *dev = NULL, *fmtname = "nv12";
-	int w = 720, h = 1440, qp = 28, nframes = 1, gop = 0, opt, fd, i;
+	int w = 720, h = 1440, qp = 28, nframes = 1, gop = 0, opt, fd, i, stride_px = 0;
 	uint32_t pixfmt;
 	size_t frame_size;
 	FILE *fin, *fout;
@@ -212,7 +212,7 @@ int main(int argc, char **argv)
 	long total = 0;
 	int type;
 
-	while ((opt = getopt(argc, argv, "i:o:w:h:f:q:n:g:d:")) != -1) {
+	while ((opt = getopt(argc, argv, "i:o:w:h:f:q:n:g:d:s:")) != -1) {
 		switch (opt) {
 		case 'i': in = optarg; break;
 		case 'o': out = optarg; break;
@@ -223,6 +223,7 @@ int main(int argc, char **argv)
 		case 'n': nframes = atoi(optarg); break;
 		case 'g': gop = atoi(optarg); break;
 		case 'd': dev = optarg; break;
+		case 's': stride_px = atoi(optarg); break;
 		default: die("bad option");
 		}
 	}
@@ -259,13 +260,18 @@ int main(int argc, char **argv)
 	fmt.fmt.pix_mp.width = w;
 	fmt.fmt.pix_mp.height = h;
 	fmt.fmt.pix_mp.num_planes = 1;
+	if (stride_px)
+		fmt.fmt.pix_mp.plane_fmt[0].bytesperline =
+			stride_px * (pixfmt == V4L2_PIX_FMT_NV12 ? 1 : 4);
 	xioctl(fd, VIDIOC_S_FMT, &fmt, "S_FMT output");
 	if (fmt.fmt.pix_mp.pixelformat != pixfmt || fmt.fmt.pix_mp.width != (unsigned)w ||
 	    fmt.fmt.pix_mp.height != (unsigned)h)
 		die("output format not accepted: %.4s %ux%u", (char *)&fmt.fmt.pix_mp.pixelformat,
 		    fmt.fmt.pix_mp.width, fmt.fmt.pix_mp.height);
-	if (fmt.fmt.pix_mp.plane_fmt[0].bytesperline != (unsigned)w * (pixfmt == V4L2_PIX_FMT_NV12 ? 1 : 4))
-		die("unexpected stride %u", fmt.fmt.pix_mp.plane_fmt[0].bytesperline);
+	unsigned bpp = pixfmt == V4L2_PIX_FMT_NV12 ? 1 : 4;
+	unsigned bpl = fmt.fmt.pix_mp.plane_fmt[0].bytesperline;
+	if (bpl != (unsigned)(stride_px ? stride_px : w) * bpp)
+		die("unexpected stride %u", bpl);
 
 	for (type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE; ; type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
 		memset(&rb, 0, sizeof(rb));
@@ -316,7 +322,16 @@ int main(int argc, char **argv)
 			if (fread(frame, 1, frame_size, fin) != frame_size)
 				die("short input");
 		}
-		memcpy(src_map, frame, frame_size);
+		if (bpl == (unsigned)w * bpp) {
+			memcpy(src_map, frame, frame_size);
+		} else {
+			/* Rows at the device's stride (NV12: luma rows then chroma rows). */
+			int rows = pixfmt == V4L2_PIX_FMT_NV12 ? h * 3 / 2 : h, r;
+
+			for (r = 0; r < rows; r++)
+				memcpy((uint8_t *)src_map + (size_t)r * bpl,
+				       frame + (size_t)r * w * bpp, (size_t)w * bpp);
+		}
 
 		memset(&p, 0, sizeof(p));
 		p.abi = LUCH_H264E_ABI;
@@ -341,7 +356,7 @@ int main(int argc, char **argv)
 		memset(&buf, 0, sizeof(buf));
 		buf.type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE; buf.memory = V4L2_MEMORY_MMAP;
 		buf.m.planes = planes; buf.length = 1;
-		planes[0].bytesused = frame_size;
+		planes[0].bytesused = src_len;
 		buf.timestamp.tv_usec = i;
 		xioctl(fd, VIDIOC_QBUF, &buf, "QBUF out");
 
