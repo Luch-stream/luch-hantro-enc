@@ -13,6 +13,7 @@
  */
 
 #include <linux/ktime.h>
+#include <media/v4l2-common.h>
 #include <media/v4l2-mem2mem.h>
 #include "hantro.h"
 #include "hantro_v4l2.h"
@@ -146,8 +147,9 @@ static void set_src(struct hantro_dev *vpu, struct hantro_ctx *ctx,
 			     VEPU_REG_ADDR_IN_PLANE_2 };
 	struct v4l2_pix_format_mplane *fmt = &ctx->src_fmt;
 	unsigned int i;
-	u32 bpp = fmt->num_planes == 1 && ctx->vpu_src_fmt->enc_fmt ==
-		  ROCKCHIP_VPU_ENC_FMT_RGB888 ? 4 : 1;
+	const struct v4l2_format_info *info = v4l2_format_info(fmt->pixelformat);
+	/* Bytes per pixel of the first plane: 1 for NV12/I420, 2 YUYV, 4 RGB. */
+	u32 bpp = info ? info->bpp[0] : 1;
 	dma_addr_t base = vb2_dma_contig_plane_dma_addr(src, 0);
 
 	for (i = 0; i < 3; i++)
