@@ -94,7 +94,7 @@ static void nal_out(FILE *f, struct bw *b)
 	}
 }
 
-static void write_sps_pps(FILE *f, int w, int h, int init_qp)
+static void write_sps_pps(FILE *f, int w, int h, int init_qp, int full_range)
 {
 	int wmb = (w + 15) / 16, hmb = (h + 15) / 16;
 	int crop_r = (wmb * 16 - w) / 2, crop_b = (hmb * 16 - h) / 2;
@@ -118,7 +118,28 @@ static void write_sps_pps(FILE *f, int w, int h, int init_qp)
 	if (crop_r || crop_b) {
 		ue(&b, 0); ue(&b, crop_r); ue(&b, 0); ue(&b, crop_b);
 	}
-	put(&b, 0, 1);			/* vui_parameters_present_flag */
+	/*
+	 * VEPU2 RGB->YUV (MPP coefficients) yields full-range BT.601: say so
+	 * in the VUI, otherwise players expand the range a second time.
+	 */
+	put(&b, full_range, 1);		/* vui_parameters_present_flag */
+	if (full_range) {
+		put(&b, 0, 1);		/* aspect_ratio_info_present_flag */
+		put(&b, 0, 1);		/* overscan_info_present_flag */
+		put(&b, 1, 1);		/* video_signal_type_present_flag */
+		put(&b, 5, 3);		/* video_format: unspecified */
+		put(&b, 1, 1);		/* video_full_range_flag */
+		put(&b, 1, 1);		/* colour_description_present_flag */
+		put(&b, 6, 8);		/* colour_primaries: SMPTE 170M */
+		put(&b, 6, 8);		/* transfer_characteristics */
+		put(&b, 6, 8);		/* matrix_coefficients: BT.601 */
+		put(&b, 0, 1);		/* chroma_loc_info_present_flag */
+		put(&b, 0, 1);		/* timing_info_present_flag */
+		put(&b, 0, 1);		/* nal_hrd_parameters_present_flag */
+		put(&b, 0, 1);		/* vcl_hrd_parameters_present_flag */
+		put(&b, 0, 1);		/* pic_struct_present_flag */
+		put(&b, 0, 1);		/* bitstream_restriction_flag */
+	}
 	nal_out(f, &b);
 
 	memset(&b, 0, sizeof(b));
@@ -273,7 +294,7 @@ int main(int argc, char **argv)
 	if (!fin || !fout)
 		die("cannot open files");
 	frame = malloc(frame_size);
-	write_sps_pps(fout, w, h, qp);
+	write_sps_pps(fout, w, h, qp, pixfmt != V4L2_PIX_FMT_NV12);
 
 	type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
 	xioctl(fd, VIDIOC_STREAMON, &type, "STREAMON out");
