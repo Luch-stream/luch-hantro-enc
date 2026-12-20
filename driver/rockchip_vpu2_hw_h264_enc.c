@@ -180,11 +180,53 @@ static void set_src(struct hantro_dev *vpu, struct hantro_ctx *ctx,
 		VEPU_REG_INPUT_LUMA_INFO);
 }
 
+static bool h264e_params_valid(const struct luch_h264e_params *p)
+{
+	unsigned int i;
+
+	if (p->abi != LUCH_H264E_ABI ||
+	    p->frame_type > LUCH_H264E_FRAME_IDR ||
+	    p->qp > 51 || p->qp_min > p->qp_max || p->qp_max > 51 ||
+	    p->pic_init_qp > 51 ||
+	    p->chroma_qp_index_offset < -12 || p->chroma_qp_index_offset > 12 ||
+	    p->disable_deblocking > 1 ||
+	    p->slice_alpha_c0_offset_div2 < -6 ||
+	    p->slice_alpha_c0_offset_div2 > 6 ||
+	    p->slice_beta_offset_div2 < -6 || p->slice_beta_offset_div2 > 6 ||
+	    p->cabac > 1 || p->cabac_init_idc > 2 ||
+	    p->transform_8x8 > 1 || p->constrained_intra_pred > 1 ||
+	    p->slice_size_mb_rows > 127 ||
+	    p->csc >= ARRAY_SIZE(csc_coefs) ||
+	    p->cp_distance_mbs > 0xfff ||
+	    p->mad_threshold > 0x3f ||
+	    p->mad_qp_delta < -8 || p->mad_qp_delta > 7 ||
+	    p->rotate > LUCH_H264E_ROTATE_CCW)
+		return false;
+
+	for (i = 0; i < ARRAY_SIZE(p->cp_qp_delta); i++)
+		if (p->cp_qp_delta[i] < -8 || p->cp_qp_delta[i] > 7)
+			return false;
+
+	return !memchr_inv(p->reserved8, 0, sizeof(p->reserved8)) &&
+	       !memchr_inv(p->reserved, 0, sizeof(p->reserved));
+}
+
+/* Fails a frame before the hardware is started. */
+static int h264e_reject(struct hantro_ctx *ctx, const char *why)
+{
+	dev_warn_ratelimited(ctx->dev->dev, "h264e: %s\n", why);
+	hantro_end_prepare_run(ctx);
+	/* No job runs: stop the watchdog hantro_end_prepare_run() kicked. */
+	cancel_delayed_work(&ctx->dev->watchdog_work);
+	return -EINVAL;
+}
+
 int rockchip_vpu2_h264_enc_run(struct hantro_ctx *ctx)
 {
 	struct hantro_dev *vpu = ctx->dev;
 	struct hantro_h264_enc_hw_ctx *h = &ctx->h264_enc;
-	const struct luch_h264e_params *p;
+	struct luch_h264e_params params;
+	const struct luch_h264e_params *p = &params;
 	struct vb2_v4l2_buffer *src_buf, *dst_buf;
 	u32 mbs_in_row = MB_WIDTH(ctx->src_fmt.width);
 	u32 mbs_in_col = MB_HEIGHT(ctx->src_fmt.height);
@@ -200,24 +242,20 @@ int rockchip_vpu2_h264_enc_run(struct hantro_ctx *ctx)
 
 	hantro_start_prepare_run(ctx);
 
-	p = (const struct luch_h264e_params *)h->params->p_cur.p_u8;
-	if (p->abi != LUCH_H264E_ABI || p->qp > 51 || p->qp_min > p->qp_max ||
-	    p->qp_max > 51 || p->pic_init_qp > 51 ||
-	    p->csc >= ARRAY_SIZE(csc_coefs) ||
-	    p->rotate > LUCH_H264E_ROTATE_CCW ||
-	    (p->rotate && (ctx->src_fmt.width % MB_DIM ||
-			   ctx->src_fmt.height % MB_DIM))) {
-		vpu_err("h264e: bad params (abi %u qp %u [%u..%u])\n",
-			p->abi, p->qp, p->qp_min, p->qp_max);
-		hantro_end_prepare_run(ctx);
-		return -EINVAL;
-	}
+	/*
+	 * Take a copy under the control's lock: VIDIOC_S_EXT_CTRLS may run
+	 * concurrently with device_run(), and the values are used as table
+	 * indices after they have been checked.
+	 */
+	v4l2_ctrl_lock(h->params);
+	memcpy(&params, h->params->p_cur.p_u8, sizeof(params));
+	v4l2_ctrl_unlock(h->params);
+
+	if (!h264e_params_valid(p))
+		return h264e_reject(ctx, "bad params");
 	idr = p->frame_type == LUCH_H264E_FRAME_IDR;
-	if (!idr && !h->ref_valid) {
-		vpu_err("h264e: P frame without reference\n");
-		hantro_end_prepare_run(ctx);
-		return -EINVAL;
-	}
+	if (!idr && !h->ref_valid)
+		return h264e_reject(ctx, "P frame without reference");
 	/*
 	 * A turned picture: the macroblock registers keep the source's size
 	 * (src_fmt), the VPU turns it as it reads it.
