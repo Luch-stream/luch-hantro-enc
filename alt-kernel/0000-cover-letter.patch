@@ -90,9 +90,12 @@ Testing
   the JPEG encoder and the VP8/MPEG-2 decoders.
 - This series is luch-hantro-enc 0.5: 0.4 plus the fixes of a review (the
   parameter copy and checks, the reconstruction size check, the YUYV/UYVY
-  row length, the PM/clock leak). Those fixes are build-tested only so far;
-  the on-device run of 0.5 is still to be done and will be reported before
-  this is merged.
+  row length, the PM/clock leak). 0.5 has run on the PinePhone Pro too:
+  tools/h264e-test with NV12, YUYV and XRGB input over 60 moving frames
+  (NV12/YUYV 43.3 dB mean, 42.5 dB min against the source) and a larger
+  stride, tools/smoke.sh (JPEG encode, VP8 decode bit-exact, MPEG-2 decode
+  81.5 dB against avdec), and luchd mirroring over the encoder (8.2 ms a
+  picture at 720x1440).
 
 Userspace
 ---------
