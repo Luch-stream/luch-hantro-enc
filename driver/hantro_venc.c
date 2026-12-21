@@ -781,8 +781,12 @@ static void venc_update_coded(struct hantro_ctx *ctx)
 	struct vb2_queue *cap = v4l2_m2m_get_dst_vq(ctx->fh.m2m_ctx);
 	u32 size = ctx->dst_fmt.plane_fmt[0].sizeimage;
 
-	/* A new size asks for a new default buffer size. */
-	ctx->dst_fmt.plane_fmt[0].sizeimage = 0;
+	/*
+	 * The buffer size asked for on CAPTURE stays (GStreamer sets CAPTURE
+	 * first and allocates what it got then), within what the new size
+	 * needs; without one, the new size's default.
+	 */
+	ctx->dst_fmt.plane_fmt[0].sizeimage = ctx->venc_state.cap_size;
 	venc_try_coded(ctx, &ctx->dst_fmt);
 	/* Buffers there were made for the old size: keep it. */
 	if (vb2_is_busy(cap))
@@ -826,6 +830,7 @@ int hantro_venc_s_fmt_cap(struct file *file, void *priv, struct v4l2_format *f)
 
 	if (vb2_is_busy(v4l2_m2m_get_dst_vq(ctx->fh.m2m_ctx)))
 		return -EBUSY;
+	ctx->venc_state.cap_size = f->fmt.pix_mp.plane_fmt[0].sizeimage;
 	venc_try_coded(ctx, &f->fmt.pix_mp);
 	ctx->dst_fmt = f->fmt.pix_mp;
 	return 0;

@@ -344,6 +344,7 @@ struct hantro_h264_enc_hw_ctx {
  * @repeat:		V4L2_CID_MPEG_VIDEO_REPEAT_SEQ_HEADER
  * @prepend:		V4L2_CID_MPEG_VIDEO_PREPEND_SPSPPS_TO_IDR
  * @crop:		visible rectangle (OUTPUT crop), from the top left
+ * @cap_size:		CAPTURE sizeimage the user asked for, 0 for the default
  * @tpf:		time per frame (S_PARM on OUTPUT)
  * @hdr:		SPS and PPS, Annex B, made at STREAMON
  * @hdr_len:		bytes in @hdr
@@ -378,6 +379,7 @@ struct hantro_venc {
 	struct v4l2_ctrl *repeat, *prepend;
 
 	struct v4l2_rect crop;
+	u32 cap_size;
 	struct v4l2_fract tpf;
 
 	u8 hdr[HANTRO_VENC_HDR_MAX];
