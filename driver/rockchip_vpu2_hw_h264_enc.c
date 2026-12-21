@@ -8,11 +8,13 @@
  * Rockchip MPP hal_h264e_vepu2_v2.c.
  *
  * The hardware writes the slice NAL (start code, NAL header, slice header
- * and data). SPS/PPS and rate control are done in userspace, see
- * luch-h264e.h.
+ * and data). On the node with the private LH64 format SPS/PPS and rate
+ * control are done in userspace, see luch-h264e.h; on the stateful H.264
+ * node hantro_venc.c does them and its SPS/PPS go in front of the slice.
  */
 
 #include <linux/ktime.h>
+#include <linux/unaligned.h>
 #include <media/v4l2-common.h>
 #include <media/v4l2-mem2mem.h>
 #include "hantro.h"
@@ -95,10 +97,31 @@ static s32 exp_golomb_signed(s32 val)
 	return tmp * 2 - 1;
 }
 
+/* The encoded picture: the OUTPUT format, or the crop on the stateful node. */
+static u32 enc_width(const struct hantro_ctx *ctx)
+{
+	return ctx->venc ? ctx->venc_state.crop.width : ctx->src_fmt.width;
+}
+
+static u32 enc_height(const struct hantro_ctx *ctx)
+{
+	return ctx->venc ? ctx->venc_state.crop.height : ctx->src_fmt.height;
+}
+
 static size_t rec_luma_size(const struct hantro_ctx *ctx)
 {
-	return round_up(ctx->src_fmt.width, MB_DIM) *
-	       round_up(ctx->src_fmt.height, MB_DIM);
+	return round_up(enc_width(ctx), MB_DIM) *
+	       round_up(enc_height(ctx), MB_DIM);
+}
+
+/*
+ * VEPU_REG_STR_BUF_LIMIT for a stream buffer of @size bytes: in units of
+ * 8 bytes and a multiple of 8 of them, as Rockchip MPP programs it (a byte
+ * count lets the VEPU2 write past the end of a small buffer).
+ */
+static u32 stream_limit(size_t size)
+{
+	return (min_t(size_t, size, U32_MAX) / 8) & ~7U;
 }
 
 int rockchip_vpu2_h264_enc_init(struct hantro_ctx *ctx)
@@ -116,6 +139,10 @@ int rockchip_vpu2_h264_enc_init(struct hantro_ctx *ctx)
 		if (!h->rec[i].cpu)
 			goto err;
 	}
+	if (ctx->venc) {
+		hantro_venc_stream_start(ctx);
+		return 0;
+	}
 	h->params = v4l2_ctrl_find(&ctx->ctrl_handler, LUCH_CID_H264E_PARAMS);
 	if (!h->params)
 		goto err;
@@ -132,6 +159,8 @@ void rockchip_vpu2_h264_enc_exit(struct hantro_ctx *ctx)
 	struct hantro_h264_enc_hw_ctx *h = &ctx->h264_enc;
 	int i;
 
+	if (ctx->venc)
+		hantro_venc_exit(ctx);
 	for (i = 0; i < ARRAY_SIZE(h->rec); i++) {
 		if (h->rec[i].cpu)
 			dma_free_coherent(vpu->dev, h->rec[i].size,
@@ -230,9 +259,10 @@ int rockchip_vpu2_h264_enc_run(struct hantro_ctx *ctx)
 	struct luch_h264e_params params;
 	const struct luch_h264e_params *p = &params;
 	struct vb2_v4l2_buffer *src_buf, *dst_buf;
-	u32 mbs_in_row = MB_WIDTH(ctx->src_fmt.width);
-	u32 mbs_in_col = MB_HEIGHT(ctx->src_fmt.height);
+	u32 mbs_in_row = MB_WIDTH(enc_width(ctx));
+	u32 mbs_in_col = MB_HEIGHT(enc_height(ctx));
 	size_t luma = rec_luma_size(ctx);
+	u32 hdr = 0, base = 0, rem_msb = 0, rem_lsb = 0;
 	struct hantro_aux_buf *rec, *ref;
 	bool idr, rgb;
 	u32 reg, qp, skip_penalty, scaler, size;
@@ -244,14 +274,43 @@ int rockchip_vpu2_h264_enc_run(struct hantro_ctx *ctx)
 
 	hantro_start_prepare_run(ctx);
 
-	/*
-	 * Take a copy under the control's lock: VIDIOC_S_EXT_CTRLS may run
-	 * concurrently with device_run(), and the values are used as table
-	 * indices after they have been checked.
-	 */
-	v4l2_ctrl_lock(h->params);
-	memcpy(&params, h->params->p_cur.p_u8, sizeof(params));
-	v4l2_ctrl_unlock(h->params);
+	if (ctx->venc) {
+		u8 *va = vb2_plane_vaddr(&dst_buf->vb2_buf, 0);
+		size_t cap = vb2_plane_size(&dst_buf->vb2_buf, 0);
+		u8 rem[8] = { 0 };
+		int ret;
+
+		if (!va)
+			return h264e_reject(ctx, "CAPTURE buffer not mapped");
+		/* SPS/PPS, if this frame gets them, are written into @va. */
+		ret = hantro_venc_frame(ctx, &params, va, cap, &hdr);
+		if (ret == HANTRO_VENC_HEADER_ONLY) {
+			hantro_end_prepare_run(ctx);
+			cancel_delayed_work(&ctx->dev->watchdog_work);
+			hantro_header_job_done(ctx, hdr);
+			return 0;
+		}
+		if (ret)
+			return h264e_reject(ctx, "no room for the frame");
+		/*
+		 * The VPU writes from an 8-byte aligned address: the bytes
+		 * of the headers after it go in the HDR_REM registers and
+		 * the slice starts at the first free bit.
+		 */
+		base = hdr & ~7;
+		memcpy(rem, va + base, hdr - base);
+		rem_msb = get_unaligned_be32(rem);
+		rem_lsb = get_unaligned_be32(rem + 4);
+	} else {
+		/*
+		 * Take a copy under the control's lock: VIDIOC_S_EXT_CTRLS
+		 * may run concurrently with device_run(), and the values are
+		 * used as table indices after they have been checked.
+		 */
+		v4l2_ctrl_lock(h->params);
+		memcpy(&params, h->params->p_cur.p_u8, sizeof(params));
+		v4l2_ctrl_unlock(h->params);
+	}
 
 	if (!h264e_params_valid(p))
 		return h264e_reject(ctx, "bad params");
@@ -282,10 +341,11 @@ int rockchip_vpu2_h264_enc_run(struct hantro_ctx *ctx)
 			   VEPU_REG_ENCODE_START);
 
 	vepu_write_relaxed(vpu, 0, VEPU_REG_INTRA_AREA_CTRL);
-	vepu_write_relaxed(vpu, 0, VEPU_REG_STR_HDR_REM_MSB);
-	vepu_write_relaxed(vpu, 0, VEPU_REG_STR_HDR_REM_LSB);
-	size = vb2_plane_size(&dst_buf->vb2_buf, 0) & ~7;
-	vepu_write_relaxed(vpu, size, VEPU_REG_STR_BUF_LIMIT);
+	vepu_write_relaxed(vpu, rem_msb, VEPU_REG_STR_HDR_REM_MSB);
+	vepu_write_relaxed(vpu, rem_lsb, VEPU_REG_STR_HDR_REM_LSB);
+	size = vb2_plane_size(&dst_buf->vb2_buf, 0);
+	vepu_write_relaxed(vpu, stream_limit(size - base), VEPU_REG_STR_BUF_LIMIT);
+	h->base = base;
 
 	reg = VEPU_REG_AXI_CTRL_READ_ID(0) | VEPU_REG_AXI_CTRL_WRITE_ID(0) |
 	      VEPU_REG_AXI_CTRL_BURST_LEN(16) |
@@ -314,7 +374,7 @@ int rockchip_vpu2_h264_enc_run(struct hantro_ctx *ctx)
 
 	scaler = max(1U, 200 / (mbs_in_row + mbs_in_col));
 	skip_penalty = min(255U, h264_skip_sad_penalty[qp] * scaler);
-	reg = VEPU_REG_STREAM_START_OFFSET(0) |
+	reg = VEPU_REG_STREAM_START_OFFSET((hdr - base) * 8) |
 	      VEPU_REG_SKIP_MACROBLOCK_PENALTY(skip_penalty) |
 	      VEPU_REG_IN_IMG_CTRL_OVRFLR_D4(0) |
 	      VEPU_REG_IN_IMG_CTRL_OVRFLB(0);
@@ -448,8 +508,8 @@ int rockchip_vpu2_h264_enc_run(struct hantro_ctx *ctx)
 	}
 
 	/* Buffers. */
-	vepu_write_relaxed(vpu, vb2_dma_contig_plane_dma_addr(&dst_buf->vb2_buf, 0),
-			   VEPU_REG_ADDR_OUTPUT_STREAM);
+	vepu_write_relaxed(vpu, vb2_dma_contig_plane_dma_addr(&dst_buf->vb2_buf, 0) +
+			   base, VEPU_REG_ADDR_OUTPUT_STREAM);
 	vepu_write_relaxed(vpu, 0, VEPU_REG_ADDR_OUTPUT_CTRL);
 	vepu_write_relaxed(vpu, ref->dma, VEPU_REG_ADDR_REF_LUMA);
 	vepu_write_relaxed(vpu, ref->dma + luma, VEPU_REG_ADDR_REF_CHROMA);
@@ -488,9 +548,13 @@ void rockchip_vpu2_h264_enc_done(struct hantro_ctx *ctx)
 	fb->abi = LUCH_H264E_ABI;
 	fb->status = vpu->enc_irq_status;
 	fb->sequence = ctx->sequence_cap;
-	/* The register counts bits; never report more than the buffer holds. */
+	/*
+	 * The register counts the bits written from the stream base (the
+	 * header bytes there included); never report more than the buffer
+	 * holds.
+	 */
 	fb->bytes = min_t(u32, vepu_read(vpu, VEPU_REG_STR_BUF_LIMIT) / 8,
-			  vb2_plane_size(&dst_buf->vb2_buf, 0));
+			  vb2_plane_size(&dst_buf->vb2_buf, 0) - h->base);
 	fb->qp_sum = ((vepu_read(vpu, VEPU_REG_QP_SUM_DIV2) >> 11) & 0x1fffff) * 2;
 	fb->mad_count = (vepu_read(vpu, VEPU_REG_MB_CTRL) >> 16) & 0xffff;
 	fb->rlc_count = (vepu_read(vpu, VEPU_REG_RLC_SUM) & 0x3fffff) * 4;
@@ -504,8 +568,11 @@ void rockchip_vpu2_h264_enc_done(struct hantro_ctx *ctx)
 		prev = cp;
 	}
 
-	vb2_set_plane_payload(&dst_buf->vb2_buf, 0, fb->bytes);
+	vb2_set_plane_payload(&dst_buf->vb2_buf, 0, h->base + fb->bytes);
 
 	h->ref_valid = true;
 	h->cur ^= 1;
+
+	if (ctx->venc)
+		hantro_venc_frame_done(ctx, h->base + fb->bytes);
 }

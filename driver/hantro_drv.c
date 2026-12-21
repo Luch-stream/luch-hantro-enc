@@ -96,6 +96,31 @@ static void hantro_job_finish(struct hantro_dev *vpu,
 	hantro_job_finish_no_pm(vpu, ctx, result);
 }
 
+/*
+ * A job that only fills the CAPTURE buffer, without the hardware (the stream
+ * headers of the stateful encoder): the OUTPUT buffer stays queued for the
+ * next job. Called from .run(), after device_run() took the PM reference and
+ * enabled the clocks.
+ */
+void hantro_header_job_done(struct hantro_ctx *ctx, u32 bytes)
+{
+	struct hantro_dev *vpu = ctx->dev;
+	struct vb2_v4l2_buffer *dst;
+
+	pm_runtime_put_autosuspend(vpu->dev);
+	clk_bulk_disable(vpu->variant->num_clocks, vpu->clocks);
+
+	dst = v4l2_m2m_dst_buf_remove(ctx->fh.m2m_ctx);
+	if (WARN_ON(!dst))
+		return;
+	dst->sequence = ctx->sequence_cap++;
+	dst->flags &= ~(V4L2_BUF_FLAG_KEYFRAME | V4L2_BUF_FLAG_PFRAME |
+			V4L2_BUF_FLAG_BFRAME);
+	vb2_set_plane_payload(&dst->vb2_buf, 0, bytes);
+	v4l2_m2m_buf_done(dst, VB2_BUF_STATE_DONE);
+	v4l2_m2m_job_finish(vpu->m2m_dev, ctx->fh.m2m_ctx);
+}
+
 void hantro_irq_done(struct hantro_dev *vpu,
 		     enum vb2_buffer_state result)
 {
@@ -223,7 +248,8 @@ queue_init(void *priv, struct vb2_queue *src_vq, struct vb2_queue *dst_vq)
 	src_vq->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
 	src_vq->lock = &ctx->dev->vpu_mutex;
 	src_vq->dev = ctx->dev->v4l2_dev.dev;
-	src_vq->supports_requests = true;
+	/* The stateful encoder takes its controls at once, not in requests. */
+	src_vq->supports_requests = !ctx->venc;
 
 	ret = vb2_queue_init(src_vq);
 	if (ret)
@@ -690,6 +716,7 @@ static int hantro_open(struct file *filp)
 	if (func->id == MEDIA_ENT_F_PROC_VIDEO_ENCODER) {
 		allowed_codecs = vpu->variant->codec & HANTRO_ENCODERS;
 		ctx->is_encoder = true;
+		ctx->venc = func->venc;
 	} else if (func->id == MEDIA_ENT_F_PROC_VIDEO_DECODER) {
 		allowed_codecs = vpu->variant->codec & HANTRO_DECODERS;
 		ctx->is_encoder = false;
@@ -707,9 +734,13 @@ static int hantro_open(struct file *filp)
 	v4l2_fh_init(&ctx->fh, vdev);
 	v4l2_fh_add(&ctx->fh, filp);
 
-	hantro_reset_fmts(ctx);
-
-	ret = hantro_ctrls_setup(vpu, ctx, allowed_codecs);
+	if (ctx->venc) {
+		hantro_venc_reset_fmts(ctx);
+		ret = hantro_venc_ctrls_setup(ctx);
+	} else {
+		hantro_reset_fmts(ctx);
+		ret = hantro_ctrls_setup(vpu, ctx, allowed_codecs);
+	}
 	if (ret) {
 		vpu_err("Failed to set up controls\n");
 		goto err_fh_free;
@@ -922,7 +953,8 @@ static void hantro_detach_func(struct hantro_func *func)
 	media_device_unregister_entity(&func->vdev.entity);
 }
 
-static int hantro_add_func(struct hantro_dev *vpu, unsigned int funcid)
+static int hantro_add_func(struct hantro_dev *vpu, unsigned int funcid,
+			   bool venc)
 {
 	const struct of_device_id *match;
 	struct hantro_func *func;
@@ -937,6 +969,7 @@ static int hantro_add_func(struct hantro_dev *vpu, unsigned int funcid)
 	}
 
 	func->id = funcid;
+	func->venc = venc;
 
 	vfd = &func->vdev;
 	vfd->fops = &hantro_fops;
@@ -945,12 +978,17 @@ static int hantro_add_func(struct hantro_dev *vpu, unsigned int funcid)
 	vfd->v4l2_dev = &vpu->v4l2_dev;
 	vfd->vfl_dir = VFL_DIR_M2M;
 	vfd->device_caps = V4L2_CAP_STREAMING | V4L2_CAP_VIDEO_M2M_MPLANE;
-	vfd->ioctl_ops = &hantro_ioctl_ops;
+	vfd->ioctl_ops = venc ? &hantro_venc_ioctl_ops : &hantro_ioctl_ops;
 	strscpy(vfd->name, match->compatible, sizeof(vfd->name));
-	strlcat(vfd->name, funcid == MEDIA_ENT_F_PROC_VIDEO_ENCODER ?
-		"-enc" : "-dec", sizeof(vfd->name));
+	strlcat(vfd->name, venc ? "-enc-h264" :
+		funcid == MEDIA_ENT_F_PROC_VIDEO_ENCODER ? "-enc" : "-dec",
+		sizeof(vfd->name));
 
-	if (funcid == MEDIA_ENT_F_PROC_VIDEO_ENCODER) {
+	if (venc) {
+		vpu->venc = func;
+		v4l2_disable_ioctl(vfd, VIDIOC_TRY_DECODER_CMD);
+		v4l2_disable_ioctl(vfd, VIDIOC_DECODER_CMD);
+	} else if (funcid == MEDIA_ENT_F_PROC_VIDEO_ENCODER) {
 		vpu->encoder = func;
 		v4l2_disable_ioctl(vfd, VIDIOC_TRY_DECODER_CMD);
 		v4l2_disable_ioctl(vfd, VIDIOC_DECODER_CMD);
@@ -992,7 +1030,15 @@ static int hantro_add_enc_func(struct hantro_dev *vpu)
 	if (!vpu->variant->enc_fmts)
 		return 0;
 
-	return hantro_add_func(vpu, MEDIA_ENT_F_PROC_VIDEO_ENCODER);
+	return hantro_add_func(vpu, MEDIA_ENT_F_PROC_VIDEO_ENCODER, false);
+}
+
+static int hantro_add_venc_func(struct hantro_dev *vpu)
+{
+	if (!vpu->variant->venc_fmts)
+		return 0;
+
+	return hantro_add_func(vpu, MEDIA_ENT_F_PROC_VIDEO_ENCODER, true);
 }
 
 static int hantro_add_dec_func(struct hantro_dev *vpu)
@@ -1000,24 +1046,25 @@ static int hantro_add_dec_func(struct hantro_dev *vpu)
 	if (!vpu->variant->dec_fmts)
 		return 0;
 
-	return hantro_add_func(vpu, MEDIA_ENT_F_PROC_VIDEO_DECODER);
+	return hantro_add_func(vpu, MEDIA_ENT_F_PROC_VIDEO_DECODER, false);
 }
 
-static void hantro_remove_func(struct hantro_dev *vpu,
-			       unsigned int funcid)
+static void hantro_remove_one_func(struct hantro_func *func)
 {
-	struct hantro_func *func;
-
-	if (funcid == MEDIA_ENT_F_PROC_VIDEO_ENCODER)
-		func = vpu->encoder;
-	else
-		func = vpu->decoder;
-
 	if (!func)
 		return;
 
 	hantro_detach_func(func);
 	video_unregister_device(&func->vdev);
+}
+
+static void hantro_remove_func(struct hantro_dev *vpu,
+			       unsigned int funcid)
+{
+	if (funcid == MEDIA_ENT_F_PROC_VIDEO_ENCODER)
+		hantro_remove_one_func(vpu->encoder);
+	else
+		hantro_remove_one_func(vpu->decoder);
 }
 
 static void hantro_remove_enc_func(struct hantro_dev *vpu)
@@ -1256,14 +1303,23 @@ static int hantro_probe(struct platform_device *pdev)
 		goto err_rm_enc_func;
 	}
 
+	/* After the decoder, so that the older nodes keep their numbers. */
+	ret = hantro_add_venc_func(vpu);
+	if (ret) {
+		dev_err(&pdev->dev, "Failed to register H.264 encoder\n");
+		goto err_rm_dec_func;
+	}
+
 	ret = media_device_register(&vpu->mdev);
 	if (ret) {
 		v4l2_err(&vpu->v4l2_dev, "Failed to register mem2mem media device\n");
-		goto err_rm_dec_func;
+		goto err_rm_venc_func;
 	}
 
 	return 0;
 
+err_rm_venc_func:
+	hantro_remove_one_func(vpu->venc);
 err_rm_dec_func:
 	hantro_remove_dec_func(vpu);
 err_rm_enc_func:
@@ -1290,6 +1346,7 @@ static void hantro_remove(struct platform_device *pdev)
 	v4l2_info(&vpu->v4l2_dev, "Removing %s\n", pdev->name);
 
 	media_device_unregister(&vpu->mdev);
+	hantro_remove_one_func(vpu->venc);
 	hantro_remove_dec_func(vpu);
 	hantro_remove_enc_func(vpu);
 	media_device_cleanup(&vpu->mdev);

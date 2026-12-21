@@ -46,7 +46,10 @@ hantro_get_formats(const struct hantro_ctx *ctx, unsigned int *num_fmts, bool ne
 		return NULL;
 	}
 
-	if (ctx->is_encoder) {
+	if (ctx->venc) {
+		formats = ctx->dev->variant->venc_fmts;
+		*num_fmts = ctx->dev->variant->num_venc_fmts;
+	} else if (ctx->is_encoder) {
 		formats = ctx->dev->variant->enc_fmts;
 		*num_fmts = ctx->dev->variant->num_enc_fmts;
 	} else {
@@ -835,6 +838,48 @@ const struct v4l2_ioctl_ops hantro_ioctl_ops = {
 
 	.vidioc_decoder_cmd = v4l2_m2m_ioctl_stateless_decoder_cmd,
 	.vidioc_try_decoder_cmd = v4l2_m2m_ioctl_stateless_try_decoder_cmd,
+
+	.vidioc_try_encoder_cmd = v4l2_m2m_ioctl_try_encoder_cmd,
+	.vidioc_encoder_cmd = vidioc_encoder_cmd,
+};
+
+/*
+ * The stateful H.264 encoder node (hantro_venc.c): its own formats, crop,
+ * frame interval and events, the rest as the encoder node.
+ */
+const struct v4l2_ioctl_ops hantro_venc_ioctl_ops = {
+	.vidioc_querycap = vidioc_querycap,
+	.vidioc_enum_framesizes = hantro_venc_enum_framesizes,
+
+	.vidioc_try_fmt_vid_cap_mplane = hantro_venc_try_fmt_cap,
+	.vidioc_try_fmt_vid_out_mplane = hantro_venc_try_fmt_out,
+	.vidioc_s_fmt_vid_out_mplane = hantro_venc_s_fmt_out,
+	.vidioc_s_fmt_vid_cap_mplane = hantro_venc_s_fmt_cap,
+	.vidioc_g_fmt_vid_out_mplane = hantro_venc_g_fmt_out,
+	.vidioc_g_fmt_vid_cap_mplane = hantro_venc_g_fmt_cap,
+	.vidioc_enum_fmt_vid_out = vidioc_enum_fmt_vid_out,
+	.vidioc_enum_fmt_vid_cap = vidioc_enum_fmt_vid_cap,
+
+	.vidioc_reqbufs = v4l2_m2m_ioctl_reqbufs,
+	.vidioc_querybuf = v4l2_m2m_ioctl_querybuf,
+	.vidioc_qbuf = v4l2_m2m_ioctl_qbuf,
+	.vidioc_dqbuf = v4l2_m2m_ioctl_dqbuf,
+	.vidioc_prepare_buf = v4l2_m2m_ioctl_prepare_buf,
+	.vidioc_create_bufs = v4l2_m2m_ioctl_create_bufs,
+	.vidioc_remove_bufs = v4l2_m2m_ioctl_remove_bufs,
+	.vidioc_expbuf = v4l2_m2m_ioctl_expbuf,
+
+	.vidioc_subscribe_event = hantro_venc_subscribe_event,
+	.vidioc_unsubscribe_event = v4l2_event_unsubscribe,
+
+	.vidioc_streamon = v4l2_m2m_ioctl_streamon,
+	.vidioc_streamoff = v4l2_m2m_ioctl_streamoff,
+
+	.vidioc_g_selection = hantro_venc_g_selection,
+	.vidioc_s_selection = hantro_venc_s_selection,
+
+	.vidioc_g_parm = hantro_venc_g_parm,
+	.vidioc_s_parm = hantro_venc_s_parm,
 
 	.vidioc_try_encoder_cmd = v4l2_m2m_ioctl_try_encoder_cmd,
 	.vidioc_encoder_cmd = vidioc_encoder_cmd,

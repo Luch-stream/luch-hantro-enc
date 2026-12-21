@@ -302,6 +302,8 @@ struct hantro_av1_frame_ref {
  * @params:	LUCH_CID_H264E_PARAMS control
  * @fb:		feedback of the last finished frame
  * @start:	time of the ENCODE_START write
+ * @base:	offset of the stream base in the CAPTURE buffer (the 8-byte
+ *		aligned part of the SPS/PPS in front of the slice)
  */
 struct hantro_h264_enc_hw_ctx {
 	struct hantro_aux_buf rec[2];
@@ -310,6 +312,91 @@ struct hantro_h264_enc_hw_ctx {
 	struct v4l2_ctrl *params;
 	struct luch_h264e_feedback fb;
 	ktime_t start;
+	u32 base;
+};
+
+/* SPS and PPS of the stateful encoder: well under this. */
+#define HANTRO_VENC_HDR_MAX	128
+
+/**
+ * struct hantro_venc - stateful H.264 encoder (V4L2_PIX_FMT_H264 node)
+ *
+ * The control values are written by s_ctrl and read by the job, both under
+ * the control handler's lock. The stream state is the job's: it is reset at
+ * STREAMON of CAPTURE and touched only by the one job that runs at a time.
+ *
+ * @bitrate:		V4L2_CID_MPEG_VIDEO_BITRATE, bits a second
+ * @rc_mode:		V4L2_CID_MPEG_VIDEO_BITRATE_MODE
+ * @frame_rc:		V4L2_CID_MPEG_VIDEO_FRAME_RC_ENABLE
+ * @gop_size:		V4L2_CID_MPEG_VIDEO_GOP_SIZE
+ * @i_period:		V4L2_CID_MPEG_VIDEO_H264_I_PERIOD
+ * @qp_min:		V4L2_CID_MPEG_VIDEO_H264_MIN_QP
+ * @qp_max:		V4L2_CID_MPEG_VIDEO_H264_MAX_QP
+ * @qp_i:		V4L2_CID_MPEG_VIDEO_H264_I_FRAME_QP (no rate control)
+ * @qp_p:		V4L2_CID_MPEG_VIDEO_H264_P_FRAME_QP (no rate control)
+ * @force_key:		V4L2_CID_MPEG_VIDEO_FORCE_KEY_FRAME was pressed
+ * @repeat_hdr:		SPS/PPS before every IDR (REPEAT_SEQ_HEADER or
+ *			PREPEND_SPSPPS_TO_IDR)
+ * @header_mode:	V4L2_CID_MPEG_VIDEO_HEADER_MODE
+ * @profile:		V4L2_CID_MPEG_VIDEO_H264_PROFILE
+ * @level:		V4L2_CID_MPEG_VIDEO_H264_LEVEL
+ * @fixed:		controls that cannot change while streaming
+ * @repeat:		V4L2_CID_MPEG_VIDEO_REPEAT_SEQ_HEADER
+ * @prepend:		V4L2_CID_MPEG_VIDEO_PREPEND_SPSPPS_TO_IDR
+ * @crop:		visible rectangle (OUTPUT crop), from the top left
+ * @tpf:		time per frame (S_PARM on OUTPUT)
+ * @hdr:		SPS and PPS, Annex B, made at STREAMON
+ * @hdr_len:		bytes in @hdr
+ * @hdr_sent:		the stream has had its headers
+ * @transform_8x8:	High profile: the 8x8 transform is on
+ * @frames:		frames since the last IDR
+ * @frame_num:		frame_num of the last frame
+ * @idr_id:		idr_pic_id of the next IDR
+ * @need_idr:		the next frame is an IDR
+ * @busy:		a frame is on the hardware (cleared when it is done)
+ * @cur_qp:		QP of the frame on the hardware
+ * @cur_key:		the frame on the hardware is an IDR
+ * @cur_hdr:		bytes of SPS/PPS in front of that frame
+ * @share:		bits a frame at the bit rate
+ * @bucket:		bits spent over the shares (negative: under)
+ * @complexity:		smoothed bits * 2^(QP/6) of P frames, 0 before one
+ * @qp:			QP of the next P frame
+ */
+struct hantro_venc {
+	u32 bitrate;
+	u8 rc_mode;
+	bool frame_rc;
+	u32 gop_size;
+	u32 i_period;
+	u8 qp_min, qp_max, qp_i, qp_p;
+	bool force_key;
+	bool repeat_hdr;
+	u8 header_mode;
+	u8 profile;
+	u8 level;
+	struct v4l2_ctrl *fixed[3];
+	struct v4l2_ctrl *repeat, *prepend;
+
+	struct v4l2_rect crop;
+	struct v4l2_fract tpf;
+
+	u8 hdr[HANTRO_VENC_HDR_MAX];
+	u32 hdr_len;
+	bool hdr_sent;
+	bool transform_8x8;
+	u32 frames;
+	u16 frame_num;
+	u16 idr_id;
+	bool need_idr;
+	bool busy;
+	u8 cur_qp;
+	bool cur_key;
+	u32 cur_hdr;
+
+	u32 share;
+	s64 bucket;
+	u64 complexity;
+	u8 qp;
 };
 
 /**
@@ -455,6 +542,7 @@ void hantro_irq_done(struct hantro_dev *vpu,
 		     enum vb2_buffer_state result);
 void hantro_start_prepare_run(struct hantro_ctx *ctx);
 void hantro_end_prepare_run(struct hantro_ctx *ctx);
+void hantro_header_job_done(struct hantro_ctx *ctx, u32 bytes);
 
 irqreturn_t hantro_g1_irq(int irq, void *dev_id);
 void hantro_g1_reset(struct hantro_ctx *ctx);
@@ -465,6 +553,14 @@ int rockchip_vpu2_h264_enc_init(struct hantro_ctx *ctx);
 void rockchip_vpu2_h264_enc_exit(struct hantro_ctx *ctx);
 int rockchip_vpu2_h264_enc_run(struct hantro_ctx *ctx);
 void rockchip_vpu2_h264_enc_done(struct hantro_ctx *ctx);
+
+/* Stateful H.264 encoder node (hantro_venc.c). */
+#define HANTRO_VENC_HEADER_ONLY	1
+int hantro_venc_frame(struct hantro_ctx *ctx, struct luch_h264e_params *p,
+		      u8 *dst, size_t dst_size, u32 *hdr_len);
+void hantro_venc_frame_done(struct hantro_ctx *ctx, u32 bytes);
+void hantro_venc_stream_start(struct hantro_ctx *ctx);
+void hantro_venc_exit(struct hantro_ctx *ctx);
 void hantro_h1_jpeg_enc_done(struct hantro_ctx *ctx);
 void rockchip_vpu2_jpeg_enc_done(struct hantro_ctx *ctx);
 

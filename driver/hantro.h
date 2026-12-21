@@ -60,6 +60,9 @@ struct hantro_irq {
  * @dec_offset:			Offset from VPU base to decoder registers.
  * @enc_fmts:			Encoder formats.
  * @num_enc_fmts:		Number of encoder formats.
+ * @venc_fmts:			Formats of the stateful H.264 encoder node
+ *				(raw formats and V4L2_PIX_FMT_H264), optional.
+ * @num_venc_fmts:		Number of stateful H.264 encoder formats.
  * @dec_fmts:			Decoder formats.
  * @num_dec_fmts:		Number of decoder formats.
  * @postproc_fmts:		Post-processor formats.
@@ -84,6 +87,8 @@ struct hantro_variant {
 	unsigned int dec_offset;
 	const struct hantro_fmt *enc_fmts;
 	unsigned int num_enc_fmts;
+	const struct hantro_fmt *venc_fmts;
+	unsigned int num_venc_fmts;
 	const struct hantro_fmt *dec_fmts;
 	unsigned int num_dec_fmts;
 	const struct hantro_fmt *postproc_fmts;
@@ -152,6 +157,7 @@ struct hantro_ctrl {
  * @proc_pads:		&struct media_pad with the @proc pads.
  * @intf_devnode:	&struct media_intf devnode pointer with the interface
  *			with controls the M2M device.
+ * @venc:		the stateful H.264 encoder node (V4L2_PIX_FMT_H264)
  *
  * Contains everything needed to attach the video device to the media device.
  */
@@ -164,6 +170,7 @@ struct hantro_func {
 	struct media_entity proc;
 	struct media_pad proc_pads[2];
 	struct media_intf_devnode *intf_devnode;
+	bool venc;
 };
 
 static inline struct hantro_func *
@@ -179,6 +186,7 @@ hantro_vdev_to_func(struct video_device *vdev)
  * @mdev:		media device associated to this device.
  * @encoder:		encoder functionality.
  * @decoder:		decoder functionality.
+ * @venc:		stateful H.264 encoder functionality.
  * @pdev:		Pointer to VPU platform device.
  * @dev:		Pointer to device for convenient logging using
  *			dev_ macros.
@@ -200,6 +208,7 @@ struct hantro_dev {
 	struct media_device mdev;
 	struct hantro_func *encoder;
 	struct hantro_func *decoder;
+	struct hantro_func *venc;
 	struct platform_device *pdev;
 	struct device *dev;
 	struct clk_bulk_data *clocks;
@@ -222,6 +231,7 @@ struct hantro_dev {
  * @dev:		VPU driver data to which the context belongs.
  * @fh:			V4L2 file handler.
  * @is_encoder:		Decoder or encoder context?
+ * @venc:		Context of the stateful H.264 encoder node.
  *
  * @sequence_cap:       Sequence counter for capture queue
  * @sequence_out:       Sequence counter for output queue
@@ -246,11 +256,14 @@ struct hantro_dev {
  * @hevc_dec:		HEVC-decoding context.
  * @vp9_dec:		VP9-decoding context.
  * @av1_dec:		AV1-decoding context.
+ * @h264_enc:		H.264-encoding context (both encoder nodes).
+ * @venc_state:		Stateful H.264 encoder: settings, rate control.
  */
 struct hantro_ctx {
 	struct hantro_dev *dev;
 	struct v4l2_fh fh;
 	bool is_encoder;
+	bool venc;
 
 	u32 sequence_cap;
 	u32 sequence_out;
@@ -279,6 +292,7 @@ struct hantro_ctx {
 		struct hantro_av1_dec_hw_ctx av1_dec;
 		struct hantro_h264_enc_hw_ctx h264_enc;
 	};
+	struct hantro_venc venc_state;
 };
 
 /**
