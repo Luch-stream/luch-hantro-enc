@@ -8,10 +8,12 @@
 # any failed.
 #
 #   tools/venc-check.sh [W H]      default 1280 720
+# The files (about 1 GB at 1280x720) go to $VENC_CHECK_DIR, by default
+# $TMPDIR/venc-check: on a tmpfs /tmp point it at a disk.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 W=${1:-1280} H=${2:-720} N=90
-T=${TMPDIR:-/tmp}/venc-check; mkdir -p "$T"; cd "$T" || exit 2
+T=${VENC_CHECK_DIR:-${TMPDIR:-/tmp}/venc-check}; mkdir -p "$T"; cd "$T" || exit 2
 [ -n "${TB:-}" ] && PATH=$TB/bin:$PATH && export LD_LIBRARY_PATH=$TB/lib
 fails=0
 ok() { echo "OK   $*"; }
@@ -29,10 +31,11 @@ echo "node $node ($(cat /sys/module/hantro_vpu/version 2>/dev/null)), ${W}x$H"
 gcc -O2 -o venc-test "$here/venc-test.c" || exit 2
 
 # PSNR of two NV12 files (all frames): ffmpeg's filter, or Python on 10 frames.
+# PF1/PF2 give other pixel formats (ffmpeg only).
 psnr() {
 	if have ffmpeg; then
-		ffmpeg -hide_banner -nostats -f rawvideo -pix_fmt nv12 -s ${W}x$H -i "$1" \
-			-f rawvideo -pix_fmt nv12 -s ${W}x$H -i "$2" -lavfi psnr -f null - 2>&1 |
+		ffmpeg -hide_banner -nostats -f rawvideo -pix_fmt ${PF1:-nv12} -s ${W}x$H -i "$1" \
+			-f rawvideo -pix_fmt ${PF2:-nv12} -s ${W}x$H -i "$2" -lavfi psnr=shortest=1 -f null - 2>&1 |
 			sed -n 's/.*average:\([0-9.inf]*\).*min:\([0-9.inf]*\).*/\1 \2/p' | tail -1
 	else
 		python3 - "$1" "$2" $W $H <<'EOF'
@@ -63,7 +66,7 @@ while True:
         if t == 5: out.append(str(n))
         n += 1
     i += 3
-print(','.join(out), n)
+print(','.join(out) or 'none', n)
 EOF
 }
 ge() { python3 -c "import sys; sys.exit(0 if float('$1') >= float('$2') else 1)"; }
@@ -79,7 +82,8 @@ else
 fi
 rm -f gst.mp4 gst.nv12 gsthw.nv12
 q gst-launch-1.0 $SRC ! v4l2h264enc extra-controls="c,video_bitrate=4000000" ! h264parse ! mp4mux ! filesink location=gst.mp4
-q gst-launch-1.0 filesrc location=gst.mp4 ! qtdemux ! h264parse ! avdec_h264 ! filesink location=gst.nv12
+# videoconvert to another format, so that filesink gets packed frames.
+q gst-launch-1.0 filesrc location=gst.mp4 ! qtdemux ! h264parse ! avdec_h264 ! videoconvert ! video/x-raw,format=NV12 ! filesink location=gst.nv12
 frames=$(( $(stat -c %s gst.nv12 2>/dev/null || echo 0) / (W * H * 3 / 2) ))
 set -- $(psnr gst.nv12 src.nv12)
 if [ "$frames" = $N ] && ge "${1:-0}" 32; then
@@ -88,9 +92,9 @@ else
 	bad "gst: $frames of $N frames, PSNR ${1:-?} dB"
 fi
 # The stream on the VPU's own decoder (the decoder node, untouched).
-q gst-launch-1.0 filesrc location=gst.mp4 ! qtdemux ! h264parse ! v4l2slh264dec ! video/x-raw,format=NV12 ! filesink location=gsthw.nv12
-set -- $(psnr gsthw.nv12 gst.nv12)
-if [ -s gsthw.nv12 ] && ge "${1:-0}" 60; then ok "gst: v4l2slh264dec decodes it as avdec does (${1} dB)"
+q gst-launch-1.0 filesrc location=gst.mp4 ! qtdemux ! h264parse ! v4l2slh264dec ! videoconvert ! video/x-raw,format=I420 ! filesink location=gsthw.yuv
+set -- $(PF1=yuv420p psnr gsthw.yuv gst.nv12)
+if [ -s gsthw.yuv ] && ge "${1:-0}" 60; then ok "gst: v4l2slh264dec decodes it as avdec does (${1} dB)"
 else bad "gst: v4l2slh264dec gives ${1:-nothing} dB against avdec"; fi
 
 # 2. Bit rate (CBR) on a moving picture, 10 s.
@@ -109,7 +113,7 @@ done
 q gst-launch-1.0 $SRC ! v4l2h264enc extra-controls="c,video_gop_size=30" ! h264parse ! \
 	video/x-h264,stream-format=byte-stream ! filesink location=gop.h264
 set -- $(idrs gop.h264)
-[ "$1" = 0,30,60 ] && ok "gop 30: IDRs at $1" || bad "gop 30: IDRs at ${1:-none} ($2 frames)"
+[ "${1:-}" = 0,30,60 ] && ok "gop 30: IDRs at $1" || bad "gop 30: IDRs at ${1:-none} (${2:-0} frames)"
 
 # 4. FFmpeg.
 if have ffmpeg && ffmpeg -hide_banner -encoders 2>/dev/null | grep -q h264_v4l2m2m; then
@@ -128,7 +132,7 @@ if have ffmpeg && ffmpeg -hide_banner -encoders 2>/dev/null | grep -q h264_v4l2m
 	if ffmpeg -hide_banner -loglevel error -y -f rawvideo -pix_fmt nv12 -s ${W}x$H -r 30 -i src.nv12 \
 		-pix_fmt yuv420p -c:v h264_v4l2m2m -g 1000 -force_key_frames 'expr:eq(n,45)' -f h264 ff.h264; then
 		set -- $(idrs ff.h264)
-		[ "$1" = 0,45 ] && ok "ffmpeg: yuv420p in, forced key frame: IDRs at $1" || bad "ffmpeg: forced key frame: IDRs at ${1:-none}"
+		[ "${1:-}" = 0,45 ] && ok "ffmpeg: yuv420p in, forced key frame: IDRs at $1" || bad "ffmpeg: forced key frame: IDRs at ${1:-none}"
 	else
 		bad "ffmpeg: yuv420p input failed"
 	fi
@@ -146,7 +150,7 @@ for args in "-p cb -g 30 -k 45" "-p main -m separate -k 10" "-p high -q 3 -g 25"
 done
 # High profile, decoded against the source.
 ./venc-test -i src.nv12 -o hi.h264 -w $W -h $H -n $N -p high -b 4000000 >/dev/null 2>&1
-q gst-launch-1.0 filesrc location=hi.h264 ! h264parse ! avdec_h264 ! filesink location=hi.nv12
+q gst-launch-1.0 filesrc location=hi.h264 ! h264parse ! avdec_h264 ! videoconvert ! video/x-raw,format=NV12 ! filesink location=hi.nv12
 set -- $(psnr hi.nv12 src.nv12)
 ge "${1:-0}" 32 && ok "high profile: PSNR ${1} dB" || bad "high profile: PSNR ${1:-?} dB"
 
@@ -163,7 +167,7 @@ fi
 # 7. The private LH64 node still works.
 gcc -O2 -I"$here/../driver" -o h264e-test "$here/h264e-test.c" &&
 r=$(./h264e-test -i src.nv12 -o lh64.h264 -w $W -h $H -n 30 -g 10 2>&1 | tail -1) &&
-q gst-launch-1.0 filesrc location=lh64.h264 ! h264parse ! avdec_h264 ! filesink location=lh64.nv12 &&
+q gst-launch-1.0 filesrc location=lh64.h264 ! h264parse ! avdec_h264 ! videoconvert ! video/x-raw,format=NV12 ! filesink location=lh64.nv12 &&
 set -- $(psnr lh64.nv12 src.nv12) && ge "${1:-0}" 32 &&
 ok "LH64: $r, PSNR ${1} dB" || bad "LH64: ${r:-failed}"
 
