@@ -6,7 +6,13 @@ out-of-tree build of the mainline `hantro-vpu` V4L2 driver.
 Mainline Linux drives the RK3399 VPU for decoding (H.264, VP8, MPEG-2) and
 for JPEG encoding only. This module is the mainline driver from Linux
 v6.18.29 (`drivers/media/platform/verisilicon`) plus an H.264 encoder for
-VEPU2: one frame in, one H.264 slice out, written by the hardware.
+VEPU2, offered two ways:
+
+- a standard stateful V4L2 H.264 encoder (`V4L2_PIX_FMT_H264`), which
+  GStreamer's `v4l2h264enc`, FFmpeg's `h264_v4l2m2m` and other V4L2 programs
+  use as they are;
+- a private interface (`LH64`) for programs that do their own SPS/PPS and
+  rate control: one frame in, one H.264 slice out.
 
 It was written for [Luch](https://github.com/Luch-stream/luch-linux), whose
 `luchd` uses it to mirror a PinePhone Pro screen at 60 fps.
@@ -43,15 +49,63 @@ It was written for [Luch](https://github.com/Luch-stream/luch-linux), whose
 The kernel side programs the registers and writes the slice. The SPS, the
 PPS and the rate control are userspace's work.
 
-## uAPI
+## Stateful H.264 encoder (GStreamer, FFmpeg)
+
+A third video node, named `rockchip,rk3399-vpu-enc-h264`, is a stateful
+memory-to-memory encoder as in the kernel's `dev-encoder.rst`. The other two
+nodes (`-enc` with JPEG and `LH64`, `-dec`) stay as they were.
+
+- OUTPUT (raw, one plane): NV12, YUV420 (I420), YUYV, UYVY, XRGB32, XBGR32;
+  96x96 to 1920x1920, even sizes; MMAP and DMA-BUF.
+  `VIDIOC_S_SELECTION` (crop) picks a smaller picture from the top left.
+- CAPTURE: `V4L2_PIX_FMT_H264`, Annex B. One frame per buffer; IDR frames
+  have SPS and PPS in front and `V4L2_BUF_FLAG_KEYFRAME`. Timestamps are
+  copied from the OUTPUT buffers.
+- The kernel writes SPS/PPS (with VUI: colour description, frame rate) and
+  does the rate control, frame by frame, from the hardware's statistics.
+- `VIDIOC_S_PARM` on OUTPUT sets the frame rate; `VIDIOC_ENCODER_CMD`
+  `STOP`/`START` drains (last buffer with `V4L2_BUF_FLAG_LAST`, then
+  `V4L2_EVENT_EOS`).
+- Controls: `video_bitrate`, `video_bitrate_mode` (VBR, CBR),
+  `frame_level_rate_control_enable` (off: constant `h264_i_frame_qp` and
+  `h264_p_frame_qp`), `video_gop_size`, `h264_i_frame_period`,
+  `h264_minimum_qp_value`, `h264_maximum_qp_value`, `force_key_frame`,
+  `sequence_header_mode` (separate or joined with the first frame),
+  `repeat_sequence_header`, `h264_profile` (Constrained Baseline, Baseline,
+  Main, High), `h264_level` (raised to what the size and frame rate need),
+  `min_number_of_output_buffers`. P frames only, no B frames; CAVLC.
+
+GStreamer:
+
+```sh
+gst-launch-1.0 videotestsrc num-buffers=300 ! \
+    video/x-raw,format=NV12,width=1280,height=720,framerate=30/1 ! \
+    v4l2h264enc extra-controls="c,video_bitrate=4000000,video_gop_size=60" ! \
+    'video/x-h264,profile=main' ! h264parse ! mp4mux ! filesink location=out.mp4
+```
+
+FFmpeg:
+
+```sh
+ffmpeg -f v4l2 -i /dev/video0 -c:v h264_v4l2m2m -b:v 4M -g 60 out.mp4
+ffmpeg -i in.mkv -pix_fmt nv12 -c:v h264_v4l2m2m -b:v 3M -an out.mp4
+```
+
+FFmpeg picks the first V4L2 node that encodes H.264, so nothing has to be
+named. `tools/venc-check.sh` runs all of this on the device (GStreamer and
+FFmpeg round trips with PSNR, bit rate, GOP and forced key frames, drain,
+`v4l2-compliance`, the `LH64` node) and `tools/venc-test.c` checks one
+stream buffer by buffer.
+
+## Private uAPI (LH64)
 
 The interface is private: `driver/luch-h264e.h` describes it in full.
 
 - The encoder is the VPU's existing encoder node (`/dev/videoN` whose name is
   `rockchip,rk3399-vpu-enc`), a V4L2 memory-to-memory device.
 - CAPTURE format: the private FourCC `LH64` (`V4L2_PIX_FMT_LUCH_H264`). It is
-  private on purpose: GStreamer and browsers must not take the node for a
-  stateful H.264 encoder, which it is not.
+  private on purpose: GStreamer and browsers must not take this node for a
+  stateful H.264 encoder; the `-enc-h264` node is that.
 - `LUCH_CID_H264E_PARAMS`: a U8 array control holding
   `struct luch_h264e_params`, set before each frame (frame type, QP and QP
   range, PPS fields, slice header fields, rotation, colour matrix,
@@ -92,11 +146,11 @@ run `install` again after each kernel update.
 With DKMS, so the module is rebuilt for each new kernel:
 
 ```sh
-sudo cp -r . /usr/src/luch-hantro-enc-0.5
-sudo dkms install luch-hantro-enc/0.5
+sudo cp -r . /usr/src/luch-hantro-enc-0.6
+sudo dkms install luch-hantro-enc/0.6
 ```
 
-`modinfo hantro_vpu` shows `version: 0.5-luch-h264e` for this module.
+`modinfo hantro_vpu` shows `version: 0.6-luch-h264e` for this module.
 
 ### ALT Linux p11 headers
 
@@ -143,10 +197,14 @@ copy or a CPU colour conversion.
 
 ## Status
 
-- Private uAPI, made for Luch. It is stable within its ABI number
+- The stateful node is the standard V4L2 encoder interface and passes
+  `v4l2-compliance` (48/48, 53/53 with streaming). On a PinePhone Pro at
+  1280x720: GStreamer and FFmpeg round trips at 4 Mbit/s 32.2 and 32.4 dB
+  PSNR, bit rate within 1% of what is asked from 1 to 8 Mbit/s.
+- The `LH64` uAPI is private, made for Luch. It is stable within its ABI number
   (`LUCH_H264E_ABI`); the reserved fields must be zero.
-- Not for mainline as it is. Mainline wants hardware encoders behind the
-  V4L2 stateless encoder uAPI, which is still an RFC on linux-media. When it
+- Not for mainline as it is. Mainline wants encoders whose hardware has no
+  firmware behind the V4L2 stateless encoder uAPI, which is still an RFC on linux-media. When it
   lands, this encoder should move to it.
 - The rest of the driver is mainline v6.18.29 with two fixes from this work
   (a runtime PM and clock leak when a codec run fails, a kernel-doc
