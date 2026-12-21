@@ -666,9 +666,9 @@ static int hantro_ctrls_setup(struct hantro_dev *vpu,
 			      struct hantro_ctx *ctx,
 			      int allowed_codecs)
 {
-	int i, num_ctrls = ARRAY_SIZE(controls);
+	int i, ret, num_ctrls = ARRAY_SIZE(controls);
 
-	v4l2_ctrl_handler_init(&ctx->ctrl_handler, num_ctrls);
+	v4l2_ctrl_handler_init(&ctx->ctrl_handler, num_ctrls + 1);
 
 	for (i = 0; i < num_ctrls; i++) {
 		if (!(allowed_codecs & controls[i].codec))
@@ -682,6 +682,20 @@ static int hantro_ctrls_setup(struct hantro_dev *vpu,
 				ctx->ctrl_handler.error);
 			v4l2_ctrl_handler_free(&ctx->ctrl_handler);
 			return ctx->ctrl_handler.error;
+		}
+	}
+	/*
+	 * The H.264 encoder's controls are U8 arrays, and a compound control
+	 * does not bring its class control along: add it, as
+	 * VIDIOC_QUERY_EXT_CTRL lists one per class.
+	 */
+	if (allowed_codecs & HANTRO_H264_ENCODER) {
+		v4l2_ctrl_new_std(&ctx->ctrl_handler, NULL, V4L2_CID_CODEC_CLASS,
+				  0, 0, 0, 0);
+		if (ctx->ctrl_handler.error) {
+			ret = ctx->ctrl_handler.error;
+			v4l2_ctrl_handler_free(&ctx->ctrl_handler);
+			return ret;
 		}
 	}
 	return v4l2_ctrl_handler_setup(&ctx->ctrl_handler);
