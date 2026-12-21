@@ -198,6 +198,7 @@ int main(int argc, char **argv)
 {
 	const char *in = NULL, *out = NULL, *dev = NULL, *fmtname = "nv12";
 	int w = 720, h = 1440, qp = 28, nframes = 1, gop = 0, opt, fd, i, stride_px = 0;
+	unsigned capsize = 0, dst_len = 0, errors = 0;
 	uint32_t pixfmt;
 	size_t frame_size;
 	FILE *fin, *fout;
@@ -212,7 +213,7 @@ int main(int argc, char **argv)
 	long total = 0;
 	int type;
 
-	while ((opt = getopt(argc, argv, "i:o:w:h:f:q:n:g:d:s:")) != -1) {
+	while ((opt = getopt(argc, argv, "i:o:w:h:f:q:n:g:d:s:c:")) != -1) {
 		switch (opt) {
 		case 'i': in = optarg; break;
 		case 'o': out = optarg; break;
@@ -224,11 +225,12 @@ int main(int argc, char **argv)
 		case 'g': gop = atoi(optarg); break;
 		case 'd': dev = optarg; break;
 		case 's': stride_px = atoi(optarg); break;
+		case 'c': capsize = strtoul(optarg, NULL, 0); break;
 		default: die("bad option");
 		}
 	}
 	if (!in || !out)
-		die("usage: %s -i in -o out.h264 [-w W -h H -f nv12|yuyv|xrgb|xbgr -q QP -n N -g GOP -d DEV]", argv[0]);
+		die("usage: %s -i in -o out.h264 [-w W -h H -f nv12|yuyv|xrgb|xbgr -q QP -n N -g GOP -d DEV -s STRIDE -c CAPSIZE]", argv[0]);
 	if (!strcmp(fmtname, "nv12")) {
 		pixfmt = V4L2_PIX_FMT_NV12; frame_size = (size_t)w * h * 3 / 2;
 	} else if (!strcmp(fmtname, "yuyv")) {
@@ -251,7 +253,7 @@ int main(int argc, char **argv)
 	fmt.fmt.pix_mp.width = w;
 	fmt.fmt.pix_mp.height = h;
 	fmt.fmt.pix_mp.num_planes = 1;
-	fmt.fmt.pix_mp.plane_fmt[0].sizeimage = w * h * 3 / 2;
+	fmt.fmt.pix_mp.plane_fmt[0].sizeimage = capsize ? capsize : w * h * 3 / 2;
 	xioctl(fd, VIDIOC_S_FMT, &fmt, "S_FMT capture");
 	if (fmt.fmt.pix_mp.pixelformat != V4L2_PIX_FMT_LUCH_H264)
 		die("driver has no LH64 format (stock module loaded?)");
@@ -291,6 +293,7 @@ int main(int argc, char **argv)
 			die("mmap: %s", strerror(errno));
 		if (type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
 			dst_map = m;
+			dst_len = planes[0].length;
 		} else {
 			src_map = m; src_len = planes[0].length;
 			break;
@@ -352,6 +355,13 @@ int main(int argc, char **argv)
 		p.frame_num = frame_num;
 		set_ctrl(fd, LUCH_CID_H264E_PARAMS, &p, sizeof(p), 0);
 
+		/*
+		 * -c: a canary after the buffer's length, up to the end of its
+		 * last page (mapped too): the encoder must not write there.
+		 */
+		if (capsize)
+			memset(dst_map, 0xa5, (dst_len + 4095) & ~4095u);
+
 		t0 = now_ms();
 		memset(&buf, 0, sizeof(buf));
 		buf.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE; buf.memory = V4L2_MEMORY_MMAP;
@@ -381,8 +391,29 @@ int main(int argc, char **argv)
 			usleep(100);
 
 		set_ctrl(fd, LUCH_CID_H264E_FEEDBACK, &fb, sizeof(fb), 1);
-		if (cflags & V4L2_BUF_FLAG_ERROR)
-			die("frame %d: error flag", i);
+		if (capsize) {
+			size_t end = (dst_len + 4095) & ~4095u, k, last = 0, first = 0;
+
+			for (k = dst_len; k < end; k++)
+				if (((uint8_t *)dst_map)[k] != 0xa5) {
+					if (!first)
+						first = k;
+					last = k + 1;
+				}
+			if (last)
+				fprintf(stderr, "bytes %zu..%zu changed\n", first, last);
+			fprintf(stderr, "frame %d: buffer %u bytes, %s, %u used, status 0x%x, %s\n",
+				i, dst_len, cflags & V4L2_BUF_FLAG_ERROR ? "error" : "ok", used,
+				fb.status, last ? "WRITTEN PAST THE END" : "nothing past the end");
+			if (last)
+				die("the encoder wrote up to byte %zu of a %u-byte buffer", last, dst_len);
+		}
+		if (cflags & V4L2_BUF_FLAG_ERROR) {
+			if (!capsize)
+				die("frame %d: error flag", i);
+			errors++;
+			continue;
+		}
 		fwrite(dst_map, 1, used, fout);
 		total += used;
 		hw_sum += fb.hw_ns / 1e6; rt_sum += rt;
@@ -397,8 +428,8 @@ int main(int argc, char **argv)
 				((uint8_t *)dst_map)[2], ((uint8_t *)dst_map)[3],
 				((uint8_t *)dst_map)[4], ((uint8_t *)dst_map)[5]);
 	}
-	fprintf(stderr, "summary: %d frames %dx%d %s qp %d: %ld bytes, hw avg %.2f ms max %.2f ms, roundtrip avg %.2f ms\n",
-		nframes, w, h, fmtname, qp, total, hw_sum / nframes, hw_max, rt_sum / nframes);
+	fprintf(stderr, "summary: %d frames %dx%d %s qp %d: %ld bytes, hw avg %.2f ms max %.2f ms, roundtrip avg %.2f ms, %u errors\n",
+		nframes, w, h, fmtname, qp, total, hw_sum / nframes, hw_max, rt_sum / nframes, errors);
 	fclose(fout);
 	return 0;
 }
