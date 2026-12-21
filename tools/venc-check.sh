@@ -73,6 +73,8 @@ ge() { python3 -c "import sys; sys.exit(0 if float('$1') >= float('$2') else 1)"
 
 SRC="videotestsrc num-buffers=$N pattern=smpte horizontal-speed=3 ! video/x-raw,format=NV12,width=$W,height=$H,framerate=30/1"
 q gst-launch-1.0 $SRC ! filesink location=src.nv12
+# The source again from the file: smpte's noise patch differs on every run.
+FILE="filesrc location=src.nv12 ! rawvideoparse format=nv12 width=$W height=$H framerate=30/1"
 
 # 1. GStreamer finds the node as v4l2h264enc, the MP4 decodes back.
 if gst-inspect-1.0 v4l2h264enc 2>/dev/null | grep -q "$node"; then
@@ -81,7 +83,7 @@ else
 	bad "gst: v4l2h264enc is not $node ($(gst-inspect-1.0 2>/dev/null | grep -o 'v4l2[a-z0-9]*h264enc' | tr '\n' ' '))"
 fi
 rm -f gst.mp4 gst.nv12 gsthw.nv12
-q gst-launch-1.0 $SRC ! v4l2h264enc extra-controls="c,video_bitrate=4000000" ! h264parse ! mp4mux ! filesink location=gst.mp4
+q gst-launch-1.0 $FILE ! v4l2h264enc extra-controls="c,video_bitrate=4000000" ! h264parse ! mp4mux ! filesink location=gst.mp4
 # videoconvert to another format, so that filesink gets packed frames.
 q gst-launch-1.0 filesrc location=gst.mp4 ! qtdemux ! h264parse ! avdec_h264 ! videoconvert ! video/x-raw,format=NV12 ! filesink location=gst.nv12
 frames=$(( $(stat -c %s gst.nv12 2>/dev/null || echo 0) / (W * H * 3 / 2) ))
@@ -97,9 +99,9 @@ set -- $(PF1=yuv420p psnr gsthw.yuv gst.nv12)
 if [ -s gsthw.yuv ] && ge "${1:-0}" 60; then ok "gst: v4l2slh264dec decodes it as avdec does (${1} dB)"
 else bad "gst: v4l2slh264dec gives ${1:-nothing} dB against avdec"; fi
 
-# 2. Bit rate (CBR) on a moving picture, 10 s.
-for br in 1000000 3000000; do
-	q gst-launch-1.0 videotestsrc num-buffers=300 pattern=ball motion=sweep background-color=0xff204060 ! \
+# 2. Bit rate (CBR) on a moving picture with noise in it, 10 s.
+for br in 1000000 3000000 8000000; do
+	q gst-launch-1.0 videotestsrc num-buffers=300 pattern=smpte horizontal-speed=3 ! \
 		video/x-raw,format=NV12,width=$W,height=$H,framerate=30/1 ! \
 		v4l2h264enc extra-controls="c,video_bitrate=$br,video_bitrate_mode=1" ! h264parse ! \
 		video/x-h264,stream-format=byte-stream ! filesink location=br.h264
@@ -114,6 +116,17 @@ q gst-launch-1.0 $SRC ! v4l2h264enc extra-controls="c,video_gop_size=30" ! h264p
 	video/x-h264,stream-format=byte-stream ! filesink location=gop.h264
 set -- $(idrs gop.h264)
 [ "${1:-}" = 0,30,60 ] && ok "gop 30: IDRs at $1" || bad "gop 30: IDRs at ${1:-none} (${2:-0} frames)"
+
+# 3b. A height that is not a multiple of 16, through GStreamer's buffer pool.
+for f in NV12 I420 YUY2; do
+	rm -f h1080.h264
+	timeout -s KILL 60 gst-launch-1.0 -q videotestsrc num-buffers=30 ! \
+		video/x-raw,format=$f,width=1920,height=1080,framerate=30/1 ! v4l2h264enc ! \
+		h264parse ! video/x-h264,stream-format=byte-stream ! filesink location=h1080.h264 >/dev/null 2>&1
+	rc=$?
+	set -- $(idrs h1080.h264)
+	[ $rc = 0 ] && [ "${2:-0}" = 30 ] && ok "gst 1920x1080 $f: 30 frames" || bad "gst 1920x1080 $f: exit $rc, ${2:-0} frames"
+done
 
 # 4. FFmpeg.
 if have ffmpeg && ffmpeg -hide_banner -encoders 2>/dev/null | grep -q h264_v4l2m2m; then
