@@ -1,7 +1,7 @@
-From ae05867d87794f12c82c30459568f6685da0b342 Mon Sep 17 00:00:00 2001
+From 7b5f5bff87b3defe527fd25779b225766476e0d0 Mon Sep 17 00:00:00 2001
 From: Anton Palgunov <toxblh@gmail.com>
 Date: Sun, 20 Dec 2026 23:03:08 +0000
-Subject: [PATCH 3/3] media: verisilicon: Add H.264 encoding on RK3399 VEPU2
+Subject: [PATCH 3/5] media: verisilicon: Add H.264 encoding on RK3399 VEPU2
 
 The RK3399 VPU encodes H.264, but the driver only uses its encoder for
 JPEG. Add an H.264 encoder for the RK3399 variant, driven through the
@@ -48,7 +48,7 @@ Signed-off-by: Anton Palgunov <toxblh@gmail.com>
  create mode 100644 drivers/media/platform/verisilicon/rockchip_vpu2_hw_h264_enc.c
 
 diff --git a/drivers/media/platform/verisilicon/Makefile b/drivers/media/platform/verisilicon/Makefile
-index f6f019d04..194b2d568 100644
+index f6f019d..194b2d5 100644
 --- a/drivers/media/platform/verisilicon/Makefile
 +++ b/drivers/media/platform/verisilicon/Makefile
 @@ -29,6 +29,7 @@ hantro-vpu-$(CONFIG_VIDEO_HANTRO_SAMA5D4) += \
@@ -60,7 +60,7 @@ index f6f019d04..194b2d568 100644
  		rockchip_vpu2_hw_mpeg2_dec.o \
  		rockchip_vpu2_hw_vp8_dec.o \
 diff --git a/drivers/media/platform/verisilicon/hantro.h b/drivers/media/platform/verisilicon/hantro.h
-index 0353de154..57f529f01 100644
+index 0353de1..57f529f 100644
 --- a/drivers/media/platform/verisilicon/hantro.h
 +++ b/drivers/media/platform/verisilicon/hantro.h
 @@ -32,6 +32,7 @@ struct hantro_codec_ops;
@@ -104,7 +104,7 @@ index 0353de154..57f529f01 100644
  	bool postprocessed;
  	bool match_depth;
 diff --git a/drivers/media/platform/verisilicon/hantro_drv.c b/drivers/media/platform/verisilicon/hantro_drv.c
-index 5b4d0403b..340757952 100644
+index 5b4d040..3407579 100644
 --- a/drivers/media/platform/verisilicon/hantro_drv.c
 +++ b/drivers/media/platform/verisilicon/hantro_drv.c
 @@ -409,6 +409,26 @@ static const struct v4l2_ctrl_ops hantro_av1_ctrl_ops = {
@@ -163,7 +163,7 @@ index 5b4d0403b..340757952 100644
  		.cfg = {
  			.id = V4L2_CID_JPEG_COMPRESSION_QUALITY,
 diff --git a/drivers/media/platform/verisilicon/hantro_hw.h b/drivers/media/platform/verisilicon/hantro_hw.h
-index 5f2011529..8c0652ad8 100644
+index 5f20115..8c0652a 100644
 --- a/drivers/media/platform/verisilicon/hantro_hw.h
 +++ b/drivers/media/platform/verisilicon/hantro_hw.h
 @@ -17,9 +17,13 @@
@@ -225,7 +225,7 @@ index 5f2011529..8c0652ad8 100644
  void rockchip_vpu2_jpeg_enc_done(struct hantro_ctx *ctx);
  
 diff --git a/drivers/media/platform/verisilicon/hantro_v4l2.c b/drivers/media/platform/verisilicon/hantro_v4l2.c
-index 83af9fa1c..a41c82a78 100644
+index 83af9fa..a41c82a 100644
 --- a/drivers/media/platform/verisilicon/hantro_v4l2.c
 +++ b/drivers/media/platform/verisilicon/hantro_v4l2.c
 @@ -257,6 +257,12 @@ static int vidioc_enum_fmt(struct file *file, void *priv,
@@ -294,7 +294,7 @@ index 83af9fa1c..a41c82a78 100644
  			pix_mp->plane_fmt[0].sizeimage +=
 diff --git a/drivers/media/platform/verisilicon/rockchip_vpu2_hw_h264_enc.c b/drivers/media/platform/verisilicon/rockchip_vpu2_hw_h264_enc.c
 new file mode 100644
-index 000000000..d59315fae
+index 0000000..d59315f
 --- /dev/null
 +++ b/drivers/media/platform/verisilicon/rockchip_vpu2_hw_h264_enc.c
 @@ -0,0 +1,511 @@
@@ -810,7 +810,7 @@ index 000000000..d59315fae
 +	h->cur ^= 1;
 +}
 diff --git a/drivers/media/platform/verisilicon/rockchip_vpu_hw.c b/drivers/media/platform/verisilicon/rockchip_vpu_hw.c
-index 02673be98..3c544fa4d 100644
+index 02673be..3c544fa 100644
 --- a/drivers/media/platform/verisilicon/rockchip_vpu_hw.c
 +++ b/drivers/media/platform/verisilicon/rockchip_vpu_hw.c
 @@ -61,6 +61,79 @@ static const struct hantro_fmt rockchip_vpu_enc_fmts[] = {

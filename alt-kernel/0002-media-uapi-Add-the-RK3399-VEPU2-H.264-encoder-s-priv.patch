@@ -1,7 +1,7 @@
-From 851e27f6d7a8b950762b5d3c557cec806f72bef0 Mon Sep 17 00:00:00 2001
+From 7bfab4db1086dde9ed8de0391b751bb146fc3d6a Mon Sep 17 00:00:00 2001
 From: Anton Palgunov <toxblh@gmail.com>
 Date: Sun, 20 Dec 2026 23:02:06 +0000
-Subject: [PATCH 2/3] media: uapi: Add the RK3399 VEPU2 H.264 encoder's private
+Subject: [PATCH 2/5] media: uapi: Add the RK3399 VEPU2 H.264 encoder's private
  interface
 
 The hantro-vpu driver is to encode H.264 on the RK3399 VEPU2. Mainline
@@ -30,7 +30,7 @@ Signed-off-by: Anton Palgunov <toxblh@gmail.com>
  create mode 100644 include/uapi/linux/luch-h264e.h
 
 diff --git a/MAINTAINERS b/MAINTAINERS
-index 7a1463654..99cbb2d19 100644
+index 41b87ea..26ff000 100644
 --- a/MAINTAINERS
 +++ b/MAINTAINERS
 @@ -10925,6 +10925,7 @@ F:	Documentation/devicetree/bindings/media/nxp,imx8mq-vpu.yaml
@@ -43,7 +43,7 @@ index 7a1463654..99cbb2d19 100644
  M:	Frank Seidel <frank@f-seidel.de>
 diff --git a/include/uapi/linux/luch-h264e.h b/include/uapi/linux/luch-h264e.h
 new file mode 100644
-index 000000000..ca20f4651
+index 0000000..ca20f46
 --- /dev/null
 +++ b/include/uapi/linux/luch-h264e.h
 @@ -0,0 +1,114 @@
