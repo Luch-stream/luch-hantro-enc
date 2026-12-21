@@ -673,11 +673,11 @@ static const struct hantro_fmt *venc_coded_fmt(struct hantro_ctx *ctx)
 }
 
 /*
- * A raw picture of @w x @h: the VPU reads whole macroblocks, so every plane
- * holds the rows up to the next multiple of 16 (they are not shown, the SPS
- * crops them). Chroma planes start where V4L2 says they do for the visible
- * height. A larger stride (bytesperline) is kept for single-plane formats,
- * a multiple of 16 pixels.
+ * A raw picture of @w x @h in one plane: the VPU reads whole macroblocks,
+ * so the buffer holds the rows up to the next multiple of 16 (they are not
+ * shown, the SPS crops them). Chroma starts where V4L2 says it does for the
+ * visible height. A larger stride (bytesperline) is kept, a multiple of 16
+ * pixels.
  */
 static void venc_fill_raw(struct v4l2_pix_format_mplane *pix,
 			  const struct hantro_fmt *fmt)
@@ -686,15 +686,14 @@ static void venc_fill_raw(struct v4l2_pix_format_mplane *pix,
 	u32 w = pix->width, h = pix->height;
 	u32 aw = round_up(w, MB_DIM), ah = round_up(h, MB_DIM);
 	u32 bpp = info->bpp[0], req = pix->plane_fmt[0].bytesperline, bpl;
-	unsigned int i;
 
 	bpl = aw * bpp;
-	if (info->mem_planes == 1 && req > bpl && req % bpp == 0 &&
+	if (req > bpl && req % bpp == 0 &&
 	    (req / bpp) % MB_DIM == 0 && req / bpp <= HANTRO_ENC_MAX_ROW_PIXELS)
 		bpl = req;
 
 	memset(pix->plane_fmt, 0, sizeof(pix->plane_fmt));
-	pix->num_planes = info->mem_planes;
+	pix->num_planes = 1;
 	pix->plane_fmt[0].bytesperline = bpl;
 
 	switch (fmt->fourcc) {
@@ -705,18 +704,6 @@ static void venc_fill_raw(struct v4l2_pix_format_mplane *pix,
 	case V4L2_PIX_FMT_YUV420:
 		pix->plane_fmt[0].sizeimage = bpl * h + bpl * h / 4 +
 					      bpl / 2 * (ah / 2);
-		break;
-	case V4L2_PIX_FMT_NV12M:
-		pix->plane_fmt[0].sizeimage = bpl * ah;
-		pix->plane_fmt[1].bytesperline = bpl;
-		pix->plane_fmt[1].sizeimage = bpl * ah / 2;
-		break;
-	case V4L2_PIX_FMT_YUV420M:
-		pix->plane_fmt[0].sizeimage = bpl * ah;
-		for (i = 1; i < 3; i++) {
-			pix->plane_fmt[i].bytesperline = bpl / 2;
-			pix->plane_fmt[i].sizeimage = bpl / 2 * (ah / 2);
-		}
 		break;
 	default:
 		/* Packed YUV 4:2:2 and 32-bit RGB. */

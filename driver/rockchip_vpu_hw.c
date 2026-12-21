@@ -137,6 +137,12 @@ static const struct hantro_fmt rk3399_vpu_enc_fmts[] = {
 /*
  * RK3399 VEPU2, stateful H.264 encoder node (hantro_venc.c): the raw formats
  * the VPU reads and V4L2_PIX_FMT_H264. Sizes are hantro_venc.c's.
+ *
+ * Single-plane formats only: the VPU reads whole macroblocks, so a plane
+ * holds rows below the picture when its height is not a multiple of 16, and
+ * GStreamer takes such a larger luma plane of NV12M/YUV420M for the chroma
+ * offset and writes past the chroma plane. In one plane the padding is at
+ * the end, where nobody looks for a plane.
  */
 static const struct hantro_fmt rk3399_vpu_venc_fmts[] = {
 	{
@@ -146,16 +152,6 @@ static const struct hantro_fmt rk3399_vpu_venc_fmts[] = {
 	},
 	{
 		.fourcc = V4L2_PIX_FMT_YUV420,
-		.codec_mode = HANTRO_MODE_NONE,
-		.enc_fmt = ROCKCHIP_VPU_ENC_FMT_YUV420P,
-	},
-	{
-		.fourcc = V4L2_PIX_FMT_NV12M,
-		.codec_mode = HANTRO_MODE_NONE,
-		.enc_fmt = ROCKCHIP_VPU_ENC_FMT_YUV420SP,
-	},
-	{
-		.fourcc = V4L2_PIX_FMT_YUV420M,
 		.codec_mode = HANTRO_MODE_NONE,
 		.enc_fmt = ROCKCHIP_VPU_ENC_FMT_YUV420P,
 	},
